@@ -443,7 +443,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if self._scope_window is None:
             from view.dialogs.scope_window import ScopeWindow
 
-            self._scope_window = ScopeWindow(self, self._board_configuration)
+            self._scope_window = ScopeWindow(self)
         self._scope_window.show()
         self._scope_window.raise_()
 

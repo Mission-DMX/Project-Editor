@@ -29,8 +29,6 @@ from view.show_mode.show_ui_widgets.debug_viz_widgets import ColorLabel
 if TYPE_CHECKING:
     from PySide6.QtGui import QCloseEvent
 
-    from model.board_configuration import BoardConfiguration
-
 logger = getLogger(__name__)
 
 
@@ -91,18 +89,15 @@ class _ScopeListItemWidget(QWidget):
 class ScopeWindow(QDialog):
     """Tool window for live-probing filter output channel values."""
 
-    def __init__(self, parent: QWidget, board_configuration: BoardConfiguration) -> None:
+    def __init__(self, parent: QWidget) -> None:
         """Build the scope window.
 
         Args:
             parent: Qt parent widget.
-            board_configuration: Current board configuration, used to look up
-                filter data types for picked channels.
 
         """
         super().__init__(parent, Qt.WindowType.Window)
         self.setWindowTitle("Scope")
-        self._board_configuration = board_configuration
         self._broadcaster = Broadcaster()
 
         layout = QVBoxLayout()
