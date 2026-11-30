@@ -8,6 +8,8 @@ a right-button press/move/release sequence and posts a ``QContextMenuEvent`` on 
 
 from __future__ import annotations
 
+from typing import override
+
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QContextMenuEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication
@@ -39,6 +41,7 @@ class XTouchOptionRightClickFilter(QObject):
         """Update the Option-held state. Called by the XTouch network event handler."""
         self._option_held = held
 
+    @override
     def eventFilter(self, obj: QObject, ev: QEvent) -> bool:
         """Translate left mouse events to right mouse events while Option is held / latched."""
         t = ev.type()
