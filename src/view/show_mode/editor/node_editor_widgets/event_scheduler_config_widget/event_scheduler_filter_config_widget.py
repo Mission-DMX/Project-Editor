@@ -5,12 +5,15 @@ from __future__ import annotations
 from logging import getLogger
 from typing import TYPE_CHECKING, override
 
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QListWidget,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QWidget,
 )
@@ -31,6 +34,29 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 logger = getLogger(__name__)
+
+_MATRIX_PREFERRED_WIDTH = 600
+_MATRIX_PREFERRED_HEIGHT = 320
+_MATRIX_MINIMUM_WIDTH = 400
+_MATRIX_MINIMUM_HEIGHT = 160
+
+
+class _MatrixScrollArea(QScrollArea):
+    """Scroll area for the TriggerMatrixEditor with a constant preferred size.
+
+    Without this override, QScrollArea's sizeHint tracks the hosted TriggerMatrixEditor's sizeHint, which
+    grows linearly with the number of events. The hosting FilterSettingsDialog then grew along with the
+    matrix, so scroll bars never kicked in. Advertising constant hints keeps the dialog at a predictable
+    size so the scroll bars actually engage once the matrix exceeds the viewport.
+    """
+
+    @override
+    def sizeHint(self) -> QSize:
+        return QSize(_MATRIX_PREFERRED_WIDTH, _MATRIX_PREFERRED_HEIGHT)
+
+    @override
+    def minimumSizeHint(self) -> QSize:
+        return QSize(_MATRIX_MINIMUM_WIDTH, _MATRIX_MINIMUM_HEIGHT)
 
 
 class EventSchedulerSettingsWidget(NodeEditorFilterConfigWidget):
@@ -68,8 +94,14 @@ class EventSchedulerSettingsWidget(NodeEditorFilterConfigWidget):
         self._remove_step_btn.clicked.connect(self._remove_step)
         btn_layout.addWidget(self._remove_step_btn)
         layout.addRow("Change number of steps", btn_layout)
-        self._matrix_editor = TriggerMatrixEditor(self._widget)
-        layout.addWidget(self._matrix_editor)
+        self._matrix_editor = TriggerMatrixEditor()
+        self._matrix_scroll_area = _MatrixScrollArea(self._widget)
+        self._matrix_scroll_area.setWidgetResizable(True)
+        self._matrix_scroll_area.setWidget(self._matrix_editor)
+        self._matrix_scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._matrix_scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._matrix_scroll_area.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        layout.addWidget(self._matrix_scroll_area)
         self._sync_trigger_group = QGroupBox("Synchronization Trigger", self._widget)
         sync_trigger_layout = QFormLayout()
         self._sync_trigger_sender_tb = QSpinBox()
