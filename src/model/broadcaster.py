@@ -117,6 +117,9 @@ class Broadcaster(QtCore.QObject, metaclass=QObjectSingletonMeta):
     #################################################################
     update_filter_parameter: QtCore.Signal = QtCore.Signal(proto.FilterMode_pb2.update_parameter)
     active_scene_switched: QtCore.Signal = QtCore.Signal(int)
+    navigate_to_filter_in_editor: QtCore.Signal = QtCore.Signal(int, str)
+    """Signal supplied with (scene_id, filter_id) to open the editor tab for the containing
+    FilterPage, select the filter node and zoom the viewport onto it."""
     switched_gui_wait_mode: QtCore.Signal = QtCore.Signal(bool)
     """Signal is supplied with true if the state is now in wait mode."""
     #################################################################

@@ -24,15 +24,17 @@ class LoggingItemWidget(QtWidgets.QTreeWidgetItem):
             self.addChild(QTreeWidgetItem([key, str(value)]))
 
         message_text = message["message"]
+        self._fish_dialog: FishExceptionsDialog | None = None
         for key in error_dict:
             if key in message_text:
-                tmp = message_text.split("Logs:\n")[1].split("Reason: ")
-                log: str = tmp[0]
-                tmp = tmp[1].split("Possible causes: ")
-                reason: str = tmp[0]
-                causes: str = tmp[1] if len(tmp) > 1 else "No more info"
-                ex = FishExceptionsDialog(log, reason, causes)
-                ex.exec()
+                # Fish embeds "Reason:" inside per-scene E003/E004 lines, so a naive
+                # ``split("Reason: ")`` strips SCENE_ID: into one half and TYPE: markers
+                # into the other, which breaks diagnostics parsing. Hand the whole
+                # post-"Logs:\n" content through as ``raw_log`` and let the dialog's
+                # parser extract per-filter errors.
+                raw_log = message_text.split("Logs:\n", 1)[1]
+                self._fish_dialog = FishExceptionsDialog(raw_log, "", "")
+                self._fish_dialog.open()
                 break
 
     def _level_visible_change(self, level: tuple[str, bool]) -> None:
