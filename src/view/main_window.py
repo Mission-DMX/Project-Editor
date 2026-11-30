@@ -30,6 +30,7 @@ from view.action_setup_view.combined_action_setup_widget import CombinedActionSe
 from view.console_mode.console_universe_selector import UniverseSelector
 from view.dialogs.asset_mgmt_dialog import AssetManagementDialog
 from view.dialogs.colum_dialog import ColumnDialog
+from view.dialogs.scope_window import ScopeWindow
 from view.dialogs.selection_dialog import SelectionDialog
 from view.logging_view.logging_widget import LoggingWidget
 from view.main_widget import MainWidget
@@ -154,7 +155,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._settings_dialog = None
         self._utility_wizard: QWizard | None = None
         self._terminal_widget: ConsoleDockWidget | None = None
-        self._scope_window: QtWidgets.QDialog | None = None
+        self._scope_window: ScopeWindow | None = None
 
         self.setWindowIcon(QPixmap(resource_path(os.path.join("resources", "logo.png"))))
         self._close_now = False
@@ -441,8 +442,6 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _open_scope_window(self) -> None:
         if self._scope_window is None:
-            from view.dialogs.scope_window import ScopeWindow
-
             self._scope_window = ScopeWindow(self)
         self._scope_window.show()
         self._scope_window.raise_()
