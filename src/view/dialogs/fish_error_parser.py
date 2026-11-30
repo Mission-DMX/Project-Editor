@@ -1,6 +1,6 @@
-"""Parser for fish show-file application error logs.
+r"""Parser for fish show-file application error logs.
 
-Fish emits one ``\\n``-terminated line per failing scene, shaped like::
+Fish emits one ``\n``-terminated line per failing scene, shaped like::
 
     E003:SCENE_ID:<n>/Failed to configure filters in scene '<name>'.
     Reason: TYPE:<code>ID:'<filter_id>'REASON:<text>

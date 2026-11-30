@@ -24,6 +24,7 @@ class FishExceptionsDialog(QtWidgets.QDialog):
     _open_dialogs: ClassVar[list[QtWidgets.QDialog]] = []
 
     def __init__(self, log: str, reason: str, cause: str) -> None:
+        """Build the dialog from the fish ``log`` and optional ``reason``/``cause`` text."""
         super().__init__()
         self.setWindowTitle("Fish Error")
         self.setMinimumSize(800, 600)
@@ -131,12 +132,14 @@ class HoverTextBrowser(QtWidgets.QTextBrowser):
     """Text browser that shows a tooltip when hovering over error codes."""
 
     def __init__(self, text: str) -> None:
+        """Initialise the browser with ``text`` and highlight known error codes."""
         super().__init__()
         self.setMouseTracking(True)
         self.setHtml("<p>" + text + "</p>")
         self.highlight_words()
 
     def highlight_words(self) -> None:
+        """Underline and recolour occurrences of known error codes in the document."""
         cursor = self.textCursor()
         document_text = self.toPlainText()
 
