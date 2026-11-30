@@ -20,6 +20,7 @@ class ScopeSignalChainTest(unittest.TestCase):
     """Verify request_channel_scope reaches fish and the reply parses for every data type."""
 
     def test_scope_signal_chain(self) -> None:
+        """Exercise the full request/reply chain for every supported scope data type."""
         basicConfig(level=logging.DEBUG)
 
         show = BoardConfiguration()

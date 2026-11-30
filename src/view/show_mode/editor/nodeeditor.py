@@ -1,4 +1,4 @@
-"""Module containing node editor"""
+"""Module containing node editor."""
 from logging import getLogger
 from typing import override
 
@@ -21,9 +21,10 @@ logger = getLogger(__name__)
 
 
 class NodeEditorWidget(QWidget):
-    """Nodeeditor to edit scenes and their filter nodes"""
+    """Nodeeditor to edit scenes and their filter nodes."""
 
     def __init__(self, page_or_scene: Scene | FilterPage, parent: QWidget) -> None:
+        """Initialize the node editor for a scene or filter page."""
         super().__init__(parent)
         if isinstance(page_or_scene, Scene):
             self._page: FilterPage = page_or_scene.pages[0]
@@ -100,15 +101,16 @@ class NodeEditorWidget(QWidget):
 
     @property
     def scene(self) -> Scene:
-        """The scene of the tab"""
+        """The scene of the tab."""
         return self._page.parent_scene
 
     @property
     def flowchart(self) -> Flowchart:
-        """The flowchart of the scene"""
+        """The flowchart of the scene."""
         return self._flowchart
 
     def refresh(self) -> None:
+        """Rebuild the flowchart widget from the current page state."""
         self.layout().removeWidget(self._flowchart.widget().chartWidget.viewDock)
         self._populate_flowchart()
 
