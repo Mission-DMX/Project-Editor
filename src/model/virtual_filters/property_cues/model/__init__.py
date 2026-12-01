@@ -1,6 +1,7 @@
 """Property-cue model package: persistent state of the vfilter."""
 
 from model.virtual_filters.property_cues.model.fixture_selection import (
+    CustomFixtureDef,
     EnabledCapability,
     FixtureSelection,
     FixtureSelectionEntry,
@@ -23,6 +24,7 @@ from model.virtual_filters.property_cues.model.property_step import (
 
 __all__ = [
     "CURRENT_SCHEMA_VERSION",
+    "CustomFixtureDef",
     "EnabledCapability",
     "EndAction",
     "FixtureSelection",

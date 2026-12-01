@@ -77,7 +77,14 @@ class CompileResult:
 
 
 def _default_resolver(selection: FixtureSelection) -> list[ResolvedChild]:
-    return [(e.id, None) for e in selection.entries if e.kind is SelectionEntryKind.FIXTURE]
+    # Custom "fake" fixtures behave like plain fixtures from the compiler's
+    # perspective: each one becomes a single child with no segment. The
+    # per-fixture capability lookup narrows them to dimmer+color later.
+    return [
+        (e.id, None)
+        for e in selection.entries
+        if e.kind is SelectionEntryKind.FIXTURE or e.kind is SelectionEntryKind.CUSTOM
+    ]
 
 
 def _default_name_resolver(fixture_id: str) -> str:

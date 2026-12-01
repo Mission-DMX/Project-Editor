@@ -32,18 +32,30 @@ class BoardFixtureInfo:
         "_board",
         "_capabilities_cache",
         "_color_segments_cache",
+        "_custom_names",
         "_fixture_cache",
         "_wheel_count_cache",
     )
 
-    def __init__(self, board: BoardConfiguration | None) -> None:
-        """Store the board reference; all caches start empty."""
+    def __init__(
+        self,
+        board: BoardConfiguration | None,
+        custom_fixture_names: dict[str, str] | None = None,
+    ) -> None:
+        """Store the board reference; all caches start empty.
+
+        ``custom_fixture_names`` maps user-authored fake-fixture ids to their
+        display names. The per-id lookups short-circuit for these ids to the
+        fixed dimmer+color answer so the compiler materialises exactly those
+        two property channel sets per custom.
+        """
         self._board = board
         self._fixture_cache: dict[str, object | None] = {}
         self._capabilities_cache: dict[str, set[str]] = {}
         self._wheel_count_cache: dict[str, int] = {}
         self._beam_parts_cache: dict[str, set[str]] = {}
         self._color_segments_cache: dict[str, int] = {}
+        self._custom_names: dict[str, str] = dict(custom_fixture_names or {})
 
     # ------------------------------------------------------------------
     # Core lookup
@@ -75,6 +87,8 @@ class BoardFixtureInfo:
 
     def resolve_name(self, fixture_id: str) -> str:
         """Return the stage-name for ``fixture_id`` (falls back to the raw id)."""
+        if fixture_id in self._custom_names:
+            return self._custom_names[fixture_id]
         fixture = self._fixture(fixture_id)
         if fixture is None:
             return fixture_id
@@ -88,12 +102,15 @@ class BoardFixtureInfo:
         """Return the capability tags the fixture physically supports."""
         if fixture_id in self._capabilities_cache:
             return self._capabilities_cache[fixture_id]
-        fixture = self._fixture(fixture_id)
-        if fixture is None:
-            result: set[str] = set()
+        if fixture_id in self._custom_names:
+            result: set[str] = {"dimmer", "color"}
         else:
-            from model.ofl.capability_discovery import discover_capabilities
-            result = discover_capabilities([fixture])
+            fixture = self._fixture(fixture_id)
+            if fixture is None:
+                result = set()
+            else:
+                from model.ofl.capability_discovery import discover_capabilities
+                result = discover_capabilities([fixture])
         self._capabilities_cache[fixture_id] = result
         return result
 
@@ -101,12 +118,15 @@ class BoardFixtureInfo:
         """Return the number of gobo wheels on ``fixture_id``."""
         if fixture_id in self._wheel_count_cache:
             return self._wheel_count_cache[fixture_id]
-        fixture = self._fixture(fixture_id)
-        if fixture is None:
-            result = 1
+        if fixture_id in self._custom_names:
+            result = 0
         else:
-            from model.ofl.capability_discovery import gobo_wheels_of
-            result = len(gobo_wheels_of(fixture))
+            fixture = self._fixture(fixture_id)
+            if fixture is None:
+                result = 1
+            else:
+                from model.ofl.capability_discovery import gobo_wheels_of
+                result = len(gobo_wheels_of(fixture))
         self._wheel_count_cache[fixture_id] = result
         return result
 
@@ -114,12 +134,15 @@ class BoardFixtureInfo:
         """Return the beam sub-capabilities (``zoom`` / ``iris`` / ``prism``) available."""
         if fixture_id in self._beam_parts_cache:
             return self._beam_parts_cache[fixture_id]
-        fixture = self._fixture(fixture_id)
-        if fixture is None:
-            result = {"zoom", "iris", "prism"}
+        if fixture_id in self._custom_names:
+            result: set[str] = set()
         else:
-            from model.ofl.capability_discovery import beam_sub_capabilities
-            result = beam_sub_capabilities(fixture)
+            fixture = self._fixture(fixture_id)
+            if fixture is None:
+                result = {"zoom", "iris", "prism"}
+            else:
+                from model.ofl.capability_discovery import beam_sub_capabilities
+                result = beam_sub_capabilities(fixture)
         self._beam_parts_cache[fixture_id] = result
         return result
 
@@ -127,11 +150,14 @@ class BoardFixtureInfo:
         """Return the number of HSI colour segments on ``fixture_id`` (1 if none)."""
         if fixture_id in self._color_segments_cache:
             return self._color_segments_cache[fixture_id]
-        fixture = self._fixture(fixture_id)
-        if fixture is None:
+        if fixture_id in self._custom_names:
             result = 1
         else:
-            from model.ofl.capability_discovery import color_segment_count_of
-            result = color_segment_count_of(fixture)
+            fixture = self._fixture(fixture_id)
+            if fixture is None:
+                result = 1
+            else:
+                from model.ofl.capability_discovery import color_segment_count_of
+                result = color_segment_count_of(fixture)
         self._color_segments_cache[fixture_id] = result
         return result

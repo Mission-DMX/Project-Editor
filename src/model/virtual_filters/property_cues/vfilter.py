@@ -94,7 +94,12 @@ class PropertyBasedCueFilter(PreviewFilter):
         model = getattr(self, "_property_model", None)
         if model is None:
             return
-        if not model.cues and not model.fixture_selection.entries:
+        selection = model.fixture_selection
+        if (
+            not model.cues
+            and not selection.entries
+            and not selection.custom_fixtures
+        ):
             return
         self._last_compile = None
         try:
@@ -117,7 +122,11 @@ class PropertyBasedCueFilter(PreviewFilter):
             name_map = self._build_fixture_name_map()
             scene = getattr(self, "scene", None)
             board = getattr(scene, "board_configuration", None) if scene is not None else None
-            info = BoardFixtureInfo(board)
+            custom_names = {
+                cf.id: cf.name
+                for cf in self._property_model.fixture_selection.custom_fixtures
+            }
+            info = BoardFixtureInfo(board, custom_fixture_names=custom_names)
             self._last_compile = compile_property_model(
                 self._property_model,
                 cue_filter_id=self.filter_id,
@@ -162,18 +171,25 @@ class PropertyBasedCueFilter(PreviewFilter):
         """
         scene = getattr(self, "scene", None)
         board = getattr(scene, "board_configuration", None) if scene is not None else None
-        if board is None:
-            return {}
         bases: dict[str, str] = {}
-        for fixture in getattr(board, "fixtures", []) or []:
-            fid = str(getattr(fixture, "uuid", ""))
-            if not fid:
-                continue
-            bases[fid] = (
-                getattr(fixture, "name_on_stage", None)
-                or getattr(fixture, "name", None)
-                or fid
-            )
+        if board is not None:
+            for fixture in getattr(board, "fixtures", []) or []:
+                fid = str(getattr(fixture, "uuid", ""))
+                if not fid:
+                    continue
+                bases[fid] = (
+                    getattr(fixture, "name_on_stage", None)
+                    or getattr(fixture, "name", None)
+                    or fid
+                )
+        # Custom "fake" fixtures share the same prefix-sanitise + collision
+        # dedup path as real fixtures so a custom named "MH1" that collides
+        # with a real "MH 1" still gets a stable, unique output prefix.
+        for custom in self._property_model.fixture_selection.custom_fixtures:
+            if custom.id:
+                bases[custom.id] = custom.name or custom.id
+        if not bases:
+            return {}
         counts: dict[str, int] = {}
         for name in bases.values():
             sanitized = sanitize_channel_name(name).rstrip("_")

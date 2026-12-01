@@ -16,6 +16,7 @@ from PySide6.QtWidgets import QLabel, QScrollArea, QStackedWidget, QTabWidget, Q
 from model.ofl.capability_discovery import discover_capabilities
 from model.virtual_filters.property_cues._property_registry import properties_in_order
 
+from ._custom_fixture_stub import CustomFixtureStub
 from .editors.beam_editor import BeamEditor
 from .editors.color_editor import ColorEditor
 from .editors.dimmer_editor import DimmerEditor
@@ -183,7 +184,12 @@ class PropertyPane(QWidget):
             for p in paths:
                 fx_list = self._fixture_lookup(p)
                 fixtures.extend(fx_list)
-                per_path_caps.append(discover_capabilities(fx_list))
+                caps = discover_capabilities(fx_list)
+                # Custom fake fixtures contribute dimmer+color even though
+                # ``discover_capabilities`` returns an empty set for stubs.
+                if any(isinstance(f, CustomFixtureStub) for f in fx_list):
+                    caps = caps | {"dimmer", "color"}
+                per_path_caps.append(caps)
             common_caps = set.intersection(*per_path_caps) if per_path_caps else set()
         else:
             fixtures = self._fixture_lookup(primary)
@@ -216,9 +222,16 @@ class PropertyPane(QWidget):
         # ``discover_capabilities`` returns capability tags (strings) so the
         # OFL helper does not depend on the vfilter's EnabledCapability enum.
         if common_caps is not None:
-            per_selection: set[str] | None = common_caps
+            per_selection: set[str] | None = set(common_caps)
         else:
             per_selection = discover_capabilities(fixtures) if fixtures else None
+        # Custom fake fixtures have no OFL definition so discover_capabilities
+        # returns an empty set for them. The property-pane always allows
+        # dimmer and color for them regardless of what the OFL path reports.
+        if fixtures and any(isinstance(f, CustomFixtureStub) for f in fixtures):
+            if per_selection is None:
+                per_selection = set()
+            per_selection |= {"dimmer", "color"}
         for prop_id, _label, cap in _PROPERTY_ORDER:
             allowed = cap in enabled
             if allowed and per_selection is not None:

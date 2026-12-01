@@ -28,6 +28,7 @@ from view.show_mode.editor.node_editor_widgets.cue_editor.preview_edit_widget im
 from view.show_mode.editor.node_editor_widgets.cue_editor.yes_no_dialog import YesNoDialog
 from view.show_mode.editor.node_editor_widgets.property_cue_editor._board_lookups import (
     lookup_fixtures,
+    resolve_custom_name,
     resolve_node_name,
 )
 from view.show_mode.editor.node_editor_widgets.property_cue_editor._builders import build_root_ui
@@ -255,6 +256,13 @@ class PropertyCueEditor(PreviewEditWidget):
             self._property_pane.refresh_capabilities()
 
     def _resolve_node_name(self, kind: str, raw_id: str) -> str:
+        if kind == "custom":
+            model = (
+                self._property_filter.property_model
+                if self._property_filter is not None
+                else None
+            )
+            return resolve_custom_name(model, raw_id)
         return resolve_node_name(self._board(), kind, raw_id)
 
     def _lookup_fixtures(self, node_path: str) -> list:

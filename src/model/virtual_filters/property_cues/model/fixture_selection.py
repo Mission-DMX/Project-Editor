@@ -14,6 +14,7 @@ class SelectionEntryKind(Enum):
 
     FIXTURE = "fixture"
     GROUP = "group"
+    CUSTOM = "custom"
 
 
 class EnabledCapability(Enum):
@@ -30,18 +31,33 @@ class EnabledCapability(Enum):
 
 @dataclass(slots=True, frozen=True)
 class FixtureSelectionEntry:
-    """Single selected fixture or group, identified by kind and id."""
+    """Single selected fixture, group, or custom fake fixture (identified by kind and id)."""
 
     kind: SelectionEntryKind
     id: str
 
 
+@dataclass(slots=True, frozen=True)
+class CustomFixtureDef:
+    """User-authored "fake" fixture with a dimmer + color property.
+
+    The id is a stable UUID hex generated when the custom is first created
+    in the wizard; it never changes across renames so authored assignments
+    stay bound to the same custom. ``name`` is the display name shown in
+    the UI and sanitised into the output channel prefix.
+    """
+
+    id: str
+    name: str
+
+
 @dataclass(slots=True)
 class FixtureSelection:
-    """Ordered selection of fixtures/groups together with their enabled capabilities."""
+    """Ordered selection of fixtures/groups/customs together with their enabled capabilities."""
 
     entries: list[FixtureSelectionEntry] = field(default_factory=list)
     enabled_capabilities: set[EnabledCapability] = field(default_factory=set)
+    custom_fixtures: list[CustomFixtureDef] = field(default_factory=list)
 
     def to_json(self) -> dict:
         """Serialize this selection to a JSON-compatible dict."""
@@ -51,6 +67,9 @@ class FixtureSelection:
                 for entry in self.entries
             ],
             "enabled_capabilities": [cap.value for cap in self.enabled_capabilities],
+            "custom_fixtures": [
+                {"id": cf.id, "name": cf.name} for cf in self.custom_fixtures
+            ],
         }
 
     @classmethod
@@ -63,7 +82,15 @@ class FixtureSelection:
             entries.append(FixtureSelectionEntry(kind=kind, id=entry_blob["id"]))
         capabilities_blob = blob.get("enabled_capabilities", [])
         capabilities = {EnabledCapability(cap) for cap in capabilities_blob}
-        return cls(entries=entries, enabled_capabilities=capabilities)
+        customs_blob = blob.get("custom_fixtures", [])
+        customs = [
+            CustomFixtureDef(id=cf["id"], name=cf["name"]) for cf in customs_blob
+        ]
+        return cls(
+            entries=entries,
+            enabled_capabilities=capabilities,
+            custom_fixtures=customs,
+        )
 
     def diff(
         self, other: FixtureSelection,

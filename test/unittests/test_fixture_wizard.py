@@ -266,5 +266,121 @@ class WizardHeadlessTests(unittest.TestCase):
         captured["box"].reject()
 
 
+@unittest.skipUnless(_PYSIDE6_AVAILABLE, "PySide6 required")
+class WizardCustomFixtureTests(unittest.TestCase):
+    """Verify custom-fixture additions flow through the wizard output."""
+
+    def setUp(self) -> None:
+        """Ensure a QApplication exists before each wizard test."""
+        _ensure_qapp()
+
+    def _make_board(self):
+        board = MagicMock()
+        board.fixtures = []
+        board.stage_config = None
+        return board
+
+    def test_initial_customs_round_trip(self) -> None:
+        """Verify a pre-existing checked custom survives an accept-unchanged cycle."""
+        from model.virtual_filters.property_cues.model.fixture_selection import (
+            CustomFixtureDef,
+            EnabledCapability,
+            FixtureSelection,
+            FixtureSelectionEntry,
+            SelectionEntryKind,
+        )
+        from view.show_mode.editor.node_editor_widgets.property_cue_editor.wizard import (
+            FixtureSelectionWizard,
+        )
+
+        board = self._make_board()
+        initial = FixtureSelection(
+            entries=[
+                FixtureSelectionEntry(kind=SelectionEntryKind.CUSTOM, id="c-1"),
+            ],
+            enabled_capabilities={
+                EnabledCapability.DIMMER, EnabledCapability.COLOR,
+            },
+            custom_fixtures=[CustomFixtureDef(id="c-1", name="Hero LED")],
+        )
+        wizard = FixtureSelectionWizard(board, initial=initial)
+        wizard.restart()
+        wizard.next()
+        wizard.accept()
+
+        result = wizard.result_selection()
+        self.assertIsNotNone(result)
+        self.assertEqual(result.custom_fixtures, initial.custom_fixtures)
+        self.assertIn(
+            FixtureSelectionEntry(kind=SelectionEntryKind.CUSTOM, id="c-1"),
+            result.entries,
+        )
+
+    def test_rename_button_tracks_current_item(self) -> None:
+        """Rename is disabled unless the currently-selected tree row is a custom."""
+        from model.virtual_filters.property_cues.model.fixture_selection import (
+            CustomFixtureDef,
+            FixtureSelection,
+            FixtureSelectionEntry,
+            SelectionEntryKind,
+        )
+        from view.show_mode.editor.node_editor_widgets.property_cue_editor.wizard import (
+            FixtureSelectionWizard,
+        )
+
+        fixture_a = self._make_fixture_stub = MagicMock()  # noqa: SLF001
+        board = MagicMock()
+        board.fixtures = []
+        board.stage_config = None
+        initial = FixtureSelection(
+            entries=[
+                FixtureSelectionEntry(kind=SelectionEntryKind.CUSTOM, id="c-1"),
+            ],
+            custom_fixtures=[CustomFixtureDef(id="c-1", name="Hero LED")],
+        )
+        wizard = FixtureSelectionWizard(board, initial=initial)
+        picker = wizard._picker_page  # type: ignore[attr-defined]
+        self.assertFalse(picker._rename_custom_button.isEnabled())  # type: ignore[attr-defined]
+        # Select the single custom row.
+        custom_item = picker._custom_root.child(0)  # type: ignore[attr-defined]
+        picker._tree.setCurrentItem(custom_item)  # type: ignore[attr-defined]
+        self.assertTrue(picker._rename_custom_button.isEnabled())  # type: ignore[attr-defined]
+        # Clearing selection disables again.
+        picker._tree.setCurrentItem(None)  # type: ignore[attr-defined]
+        self.assertFalse(picker._rename_custom_button.isEnabled())  # type: ignore[attr-defined]
+
+    def test_checked_customs_returns_added_definitions(self) -> None:
+        """Verify the picker page tracks newly-added customs for the accept path."""
+        from model.virtual_filters.property_cues.model.fixture_selection import (
+            FixtureSelection,
+        )
+        from view.show_mode.editor.node_editor_widgets.property_cue_editor.wizard import (
+            FixtureSelectionWizard,
+        )
+
+        board = self._make_board()
+        wizard = FixtureSelectionWizard(board, initial=FixtureSelection())
+        picker = wizard._picker_page  # type: ignore[attr-defined]
+        # Simulate the Add-custom-fixture handler without exercising the dialog
+        # so the test stays headless.
+        import uuid
+
+        from PySide6.QtCore import Qt
+        cid = uuid.uuid4().hex
+        picker._customs[cid] = "Flame"  # type: ignore[attr-defined]
+        item = picker._append_custom_item(cid, "Flame", checked=True)  # type: ignore[attr-defined]
+
+        defs = picker.checked_customs()
+        self.assertTrue(picker.any_custom_checked())
+        self.assertEqual(len(defs), 1)
+        self.assertEqual(defs[0].id, cid)
+        self.assertEqual(defs[0].name, "Flame")
+
+        # Unchecking the row should remove it from checked_customs().
+        item.setCheckState(0, Qt.CheckState.Unchecked)
+        self.assertFalse(picker.any_custom_checked())
+        self.assertEqual(picker.checked_customs(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -56,6 +56,21 @@ def resolve_node_name(board: object | None, kind: str, raw_id: str) -> str:
     return raw_id
 
 
+def resolve_custom_name(model: PropertyCueFilterModel | None, raw_id: str) -> str:
+    """Resolve ``raw_id`` to the user-authored name of a custom fake fixture.
+
+    Falls back to the raw id so stale ``custom:<id>`` references in the step
+    tree remain readable even if the registry entry is temporarily out of
+    sync.
+    """
+    if model is None:
+        return raw_id
+    for custom in getattr(model.fixture_selection, "custom_fixtures", []) or []:
+        if custom.id == raw_id:
+            return custom.name or raw_id
+    return raw_id
+
+
 def lookup_fixtures(
     board: object | None,
     model: PropertyCueFilterModel | None,
@@ -67,24 +82,46 @@ def lookup_fixtures(
     - ``"fixture:UUID"`` → the matching single fixture (if present on the board).
     - ``"group:ID"`` → every fixture whose UUID is in that group's member list.
     """
-    if board is None or model is None:
+    if model is None:
         return []
     fixtures = iter_fixtures(board)
     if not node_path:
         selection = model.fixture_selection
         fixture_ids = {e.id for e in selection.entries if e.kind.value == "fixture"}
         group_ids = {e.id for e in selection.entries if e.kind.value == "group"}
-        return [
+        custom_ids = {e.id for e in selection.entries if e.kind.value == "custom"}
+        result: list = [
             f for f in fixtures
             if str(getattr(f, "uuid", "")) in fixture_ids
             or _fixture_in_any_group(f, group_ids, board)
         ]
+        if custom_ids:
+            # Return stubs alongside real fixtures so the property pane can
+            # discover both populations for step-level selections.
+            from view.show_mode.editor.node_editor_widgets.property_cue_editor._custom_fixture_stub import (
+                CustomFixtureStub,
+            )
+            result.extend(
+                CustomFixtureStub(uuid=custom.id, name=custom.name)
+                for custom in selection.custom_fixtures
+                if custom.id in custom_ids
+            )
+        return result
     if node_path.startswith("fixture:"):
         fid = node_path[len("fixture:"):]
         return [f for f in fixtures if str(getattr(f, "uuid", "")) == fid]
     if node_path.startswith("group:"):
         gid = node_path[len("group:"):]
         return [f for f in fixtures if _fixture_in_any_group(f, {gid}, board)]
+    if node_path.startswith("custom:"):
+        cid = node_path[len("custom:"):]
+        for custom in getattr(model.fixture_selection, "custom_fixtures", []) or []:
+            if custom.id == cid:
+                from view.show_mode.editor.node_editor_widgets.property_cue_editor._custom_fixture_stub import (
+                    CustomFixtureStub,
+                )
+                return [CustomFixtureStub(uuid=custom.id, name=custom.name)]
+        return []
     return []
 
 

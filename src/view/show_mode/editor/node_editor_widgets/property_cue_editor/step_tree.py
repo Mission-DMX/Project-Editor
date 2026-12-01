@@ -212,6 +212,8 @@ class StepFixtureTree(QTreeWidget):
                 rows.append((f"fixture:{entry.id}", self._name_resolver("fixture", entry.id)))
             elif entry.kind is SelectionEntryKind.GROUP:
                 rows.append((f"group:{entry.id}", self._name_resolver("group", entry.id)))
+            elif entry.kind is SelectionEntryKind.CUSTOM:
+                rows.append((f"custom:{entry.id}", self._name_resolver("custom", entry.id)))
         return rows
 
     def _apply_summary(self, item: QTreeWidgetItem, cells: list[str]) -> None:

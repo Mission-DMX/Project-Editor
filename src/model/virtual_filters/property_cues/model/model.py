@@ -14,7 +14,11 @@ from model.virtual_filters.property_cues.model.property_step import PropertyAssi
 
 logger = getLogger(__name__)
 
-CURRENT_SCHEMA_VERSION = 1
+CURRENT_SCHEMA_VERSION = 2
+# Schemas the loader will accept. v1 shows had no custom fixtures; from_json
+# tolerates the missing key so a v1 blob loads losslessly as an empty custom
+# list.
+_SUPPORTED_SCHEMA_VERSIONS = frozenset({1, 2})
 
 __all__ = [
     "CURRENT_SCHEMA_VERSION",
@@ -113,10 +117,10 @@ class PropertyCueFilterModel:
             return
         blob = json.loads(blob_str)
         version = blob.get("version")
-        if version != CURRENT_SCHEMA_VERSION:
+        if version not in _SUPPORTED_SCHEMA_VERSIONS:
             raise ValueError(
                 f"Unsupported PropertyCueFilterModel schema version: {version!r} "
-                f"(expected {CURRENT_SCHEMA_VERSION})",
+                f"(supported: {sorted(_SUPPORTED_SCHEMA_VERSIONS)})",
             )
         new_fixture_selection = FixtureSelection.from_json(blob.get("fixture_selection", {}))
         new_general = PropertyCueGeneralSettings.from_json(blob.get("general", {}))
