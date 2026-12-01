@@ -195,7 +195,10 @@ def _build_show() -> BoardConfiguration:
     exposed_ports = set(pcf.out_data_types)
     for port, (sink_type, _dt) in _DEBUG_FILTER_BY_PORT.items():
         local = port
-        prefixed = f"fx_fish_prop_cues__{local}"  # must match vfilter prefix
+        # ``sanitize_channel_name`` (``src/model/filters/_channel_names.py``) preserves
+        # ``-``; only spaces, ``:``, ``#`` and ``|`` are rewritten, and double
+        # underscores collapse to ``-``. So a fixture id with dashes keeps them.
+        prefixed = f"fx-fish-prop-cues__{local}"  # must match vfilter prefix
         if prefixed not in exposed_ports:
             # The fixture may legitimately not expose every port in every
             # configuration -- in this test the vfilter is configured with

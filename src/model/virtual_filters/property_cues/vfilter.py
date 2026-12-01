@@ -149,12 +149,14 @@ class PropertyBasedCueFilter(PreviewFilter):
         """Build ``{fixture_id: display_name}`` with collision-safe suffixes.
 
         Collisions are detected AFTER running the stage name through the same
-        sanitiser the compiler applies. Two fixtures named "MH 1" and "MH-1"
-        both sanitise to "MH_1" — without post-sanitisation dedup, the second
+        sanitiser the compiler applies. Two fixtures named "MH:1" and "MH#1"
+        both sanitise to "MH1" — without post-sanitisation dedup, the second
         fixture's output ports would silently replace the first. Each colliding
         fixture gets an 8-character hex tail from its UUID so the resulting
         output port names remain distinct and deterministic across show reloads.
         Fixtures whose sanitised name is already unique keep the bare name.
+        (``sanitize_channel_name`` preserves ``-``, so stage names that differ
+        only by a dash — e.g. ``"MH 1"`` vs ``"MH-1"`` — do NOT collide.)
         If the board is detached (tests, headless) the map is empty and the
         resolver falls back to the raw id.
         """
