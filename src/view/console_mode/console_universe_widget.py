@@ -126,8 +126,8 @@ class DirectUniverseWidget(QtWidgets.QScrollArea):
         insert_index = layout.count()
         for i in range(layout.count()):
             item = layout.itemAt(i)
-            widget = item.widget() if item is not None else None
-            if isinstance(widget, ChannelWidget) and widget._channel.address > fixture.start_index:
+            widget = item.widget()
+            if isinstance(widget, ChannelWidget) and widget.channel_address > fixture.start_index:
                 insert_index = i
                 break
 
