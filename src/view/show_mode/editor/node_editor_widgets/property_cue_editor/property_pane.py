@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QLabel, QStackedWidget, QTabWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QLabel, QScrollArea, QStackedWidget, QTabWidget, QVBoxLayout, QWidget
 
 from model.ofl.capability_discovery import discover_capabilities
 from model.virtual_filters.property_cues._property_registry import properties_in_order
@@ -80,7 +80,11 @@ class PropertyPane(QWidget):
         for prop_id, label, _cap in _PROPERTY_ORDER:
             editor = _build_editor(prop_id, model)
             self._editors[prop_id] = editor
-            self._tab_indices[prop_id] = self._tabs.addTab(editor, label)
+            scroll = QScrollArea()
+            scroll.setWidget(editor)
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+            self._tab_indices[prop_id] = self._tabs.addTab(scroll, label)
             editor.applied.connect(self.assignment_applied.emit)
 
         self._step_editor.applied.connect(self.assignment_applied.emit)
@@ -91,8 +95,24 @@ class PropertyPane(QWidget):
         self._apply_capability_filter()
 
     def set_current_cue(self, cue_index: int) -> None:
-        """Record which cue index subsequent step edits apply to."""
+        """Record which cue index subsequent step edits apply to.
+
+        A real cue change collapses the pane back to its placeholder: the
+        step tree is about to rebuild for the new cue and no step is
+        selected there yet, so keeping the previous cue's editors visible
+        would show stale values that the user could then accidentally
+        re-apply against the new cue's step. A same-cue call (e.g. after
+        a model mutation that re-ran ``_apply_cue_selection_state``) leaves
+        the current editor state untouched.
+        """
+        if cue_index == self._cue_index:
+            return
         self._cue_index = cue_index
+        self._step_index = -1
+        self._node_paths = [""]
+        self._placeholder.setVisible(True)
+        self._top_stack.setVisible(False)
+        self._tabs.setVisible(False)
 
     def recommended_minimum_height(self) -> int:
         """Return the height needed to display the pane without clipping.

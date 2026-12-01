@@ -76,6 +76,14 @@ class PropertyCueEditor(PreviewEditWidget):
             PreviewController(self._property_filter) if self._property_filter is not None else None
         )
         self._preview_active = False
+        # Guard against re-entrancy when the preview advances the cue via
+        # ``EndAction.NEXT``: the resulting ``_cue_table.selectRow`` call
+        # emits the table's selectionChanged signal, which otherwise would
+        # push the preview playhead back into the controller and fight with
+        # the advance just completed.
+        self._preview_driven_selection = False
+        if self._preview_controller is not None:
+            self._preview_controller.cue_advanced.connect(self._on_preview_cue_advanced)
         build_root_ui(self)
 
     @property
@@ -142,8 +150,11 @@ class PropertyCueEditor(PreviewEditWidget):
     def _cue_selection_changed(self) -> None:
         self._apply_cue_selection_state()
         # L11: anchor the preview playhead to whatever the user selects,
-        # so pressing PLAY on the XTouch picks up at the right cue.
-        if self._preview_active:
+        # so pressing PLAY on the XTouch picks up at the right cue. When
+        # the selection change was *driven by* the preview (end_action =
+        # NEXT), skip pushing it back or we'd clobber the controller's
+        # own timecode/cue_index at the moment of the advance.
+        if self._preview_active and not self._preview_driven_selection:
             self._preview_push_current_selection()
 
     def _on_step_tree_selection_changed(
@@ -470,6 +481,24 @@ class PropertyCueEditor(PreviewEditWidget):
                 break
             total += int(step.duration_40hz)
         return total / 40.0
+
+    def _on_preview_cue_advanced(self, new_index: int) -> None:
+        """Mirror a preview-driven cue advance (EndAction.NEXT) in the cue table.
+
+        ``_preview_driven_selection`` suppresses ``_cue_selection_changed``'s
+        normal "push the selection into the preview controller" behaviour
+        for exactly this update so we don't bounce the controller's just-
+        advanced timecode back to the previous cue's start.
+        """
+        if self._cue_table is None or self._cue_table.rowCount() <= new_index:
+            return
+        if self._cue_table.currentRow() == new_index:
+            return
+        self._preview_driven_selection = True
+        try:
+            self._cue_table.selectRow(new_index)
+        finally:
+            self._preview_driven_selection = False
 
     def _xtouch_play_pressed(self) -> None:
         """Handle the XTouch play button: toggle play/pause."""

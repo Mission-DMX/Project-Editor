@@ -9,12 +9,14 @@ from __future__ import annotations
 from logging import getLogger
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from model.control_desk import set_seven_seg_display_content
+from model.filter_data.cues.cue import EndAction
 from model.filter_data.utility import format_seconds
 from model.virtual_filters.property_cues.preview_runtime import (
     PropertyCuesPreviewThread,
+    _pick_cue,
     build_preview_filters,
 )
 
@@ -57,6 +59,11 @@ class PreviewController(QObject):
     :meth:`start` after a previous :meth:`stop` is supported and spins up
     a fresh thread (and a fresh constant-filter mapping).
     """
+
+    # Emitted when ``_on_tick`` advances past the end of the current cue
+    # under ``EndAction.NEXT`` and switches to a new cue index. The editor
+    # listens so it can mirror the preview playhead in the cue table.
+    cue_advanced = Signal(int)
 
     def __init__(
         self,
@@ -224,12 +231,21 @@ class PreviewController(QObject):
             self._push_seven_seg()
 
     def _on_tick(self) -> None:
-        """Timer callback: advance the preview clock, push it into the thread, update 7-seg."""
+        """Timer callback: advance the preview clock, push it into the thread, update 7-seg.
+
+        When playback would cross the current cue's final keyframe, honour
+        the cue's authored ``end_action``: ``HOLD`` freezes the timecode at
+        the cue end, ``START_AGAIN`` resets to 0 (carrying any overflow so
+        the loop stays seamless), and ``NEXT`` jumps to the next cue index
+        (wrapping back to 0 after the last cue) and emits :attr:`cue_advanced`
+        so the editor can mirror the new position in its cue table.
+        """
         if self._thread is None:
             return
         try:
             if self._playing:
-                self._timecode += _SEVEN_SEG_TICK_MS / 1000.0
+                dt = _SEVEN_SEG_TICK_MS / 1000.0
+                self._advance_playing(dt)
                 self._thread.set_timecode(self._timecode)
             self._push_seven_seg()
         except RuntimeError as exc:
@@ -242,6 +258,57 @@ class PreviewController(QObject):
                 self._tick_timer.stop()
             except RuntimeError:
                 pass
+
+    def _advance_playing(self, dt: float) -> None:
+        """Advance the playing timecode by ``dt`` seconds honouring end_action.
+
+        Factored out of :meth:`_on_tick` so the branch logic is testable and
+        the error-handling wrapper stays narrow. Keeps all state mutations
+        on ``self`` (``_timecode``, ``_cue_index``) and emits
+        :attr:`cue_advanced` exactly when the cue index changes.
+        """
+        cue = _pick_cue(self._vfilter, self._cue_index) if self._vfilter is not None else None
+        duration = cue.duration if cue is not None else 0.0
+        proposed = self._timecode + dt
+        if duration <= 0.0 or proposed < duration:
+            self._timecode = proposed
+            return
+        end_action = cue.end_action if cue is not None else EndAction.HOLD
+        if end_action is EndAction.START_AGAIN:
+            # Carry the overflow so a sub-tick overshoot doesn't pile up at
+            # exactly 0.0 every cycle; this keeps a 100 ms tick on a 12 s
+            # cue in step with wall clock.
+            overflow = proposed - duration
+            self._timecode = overflow % duration if duration > 0.0 else 0.0
+            return
+        if end_action is EndAction.NEXT:
+            self._timecode = 0.0
+            next_index = self._next_cue_index()
+            if next_index != self._cue_index:
+                self._cue_index = next_index
+                if self._thread is not None:
+                    self._thread.set_cue_index(self._cue_index)
+                self.cue_advanced.emit(self._cue_index)
+            return
+        # EndAction.HOLD and any unknown value: freeze at the cue end.
+        self._timecode = duration
+
+    def _next_cue_index(self) -> int:
+        """Return the cue index that follows the current one, wrapping to 0 at the end.
+
+        Falls back to the current index when the vfilter has no cues (so
+        the preview cannot advance into an invalid state).
+        """
+        if self._vfilter is None:
+            return self._cue_index
+        try:
+            cues = self._vfilter.property_model.cues
+        except (AttributeError, RuntimeError):
+            return self._cue_index
+        total = len(cues)
+        if total <= 0:
+            return self._cue_index
+        return (self._cue_index + 1) % total
 
     def _push_seven_seg(self) -> None:
         """Send the current (cue, timecode) to the XTouch 7-seg display.

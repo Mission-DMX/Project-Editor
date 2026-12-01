@@ -183,6 +183,10 @@ def _emit_requests(
             child_index=child_index, distribution=assignment.distribution,
         )
     if isinstance(assignment, PresetPropertyAssignment):
+        # The evaluator wraps emitted keyframe timesteps modulo the step
+        # duration, so even a delay larger than the step produces keyframes
+        # that populate the step instead of landing past its end. Pass the
+        # raw delay through; no pre-wrap is needed here.
         delay = assignment.distribution.delay_for_child(child_index)
         lib = library if library is not None else load_preset_library()
         preset = lib.get(assignment.preset_id)

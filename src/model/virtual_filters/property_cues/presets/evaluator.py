@@ -82,9 +82,23 @@ def evaluate_preset(
     # ``index`` wraps modulo entry_count to loop; we stop as soon as the cursor
     # has reached (or passed) the step duration so a preset shorter than the
     # step repeats and a preset longer than the step gets truncated.
+    #
+    # When ``per_child_delay_seconds`` is non-zero (phase distribution on a
+    # multi-fixture selection), the emitted timestep is wrapped back into
+    # ``[step_start_40hz, step_start_40hz + step_duration_40hz)`` so a
+    # delayed fixture populates the WHOLE step with phase-shifted keyframes
+    # instead of starving the early region and losing keyframes past the
+    # step boundary. Without this, a 6-fixture, 10 s step with phase_offset
+    # = 1 s/fixture puts fixture 5's four keyframes at 5/7.5/10/12.5 s —
+    # the solver drops the past-boundary ones and fixtures 3-5 cluster on
+    # the preset's starting value until their own delay elapses, producing
+    # the "last three fixtures look identical" symptom.
     while cursor_seconds < step_duration_seconds:
         entry = preset.kf_requests[index % entry_count]
-        timestep = round((cursor_seconds + per_child_delay_seconds) * 40) + step_start_40hz
+        raw_timestep = round((cursor_seconds + per_child_delay_seconds) * 40)
+        if step_duration_40hz > 0:
+            raw_timestep %= step_duration_40hz
+        timestep = raw_timestep + step_start_40hz
         for channel_name, expression in entry.channel_exprs.items():
             value = _render_channel_value(env, expression, merged_hints)
             request = KeyframeRequest(
