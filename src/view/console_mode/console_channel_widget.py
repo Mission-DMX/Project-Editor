@@ -171,3 +171,8 @@ class ChannelWidget(QtWidgets.QWidget):
         """Perform required actions on universe activation in console."""
         self._bank_selector.insert_fader_column(force_bank_index=bank_index)
         self._bank_selector.setEnabled(False)
+
+    @property
+    def channel_address(self) -> int:
+        """Address of associated channel."""
+        return self._channel.address
