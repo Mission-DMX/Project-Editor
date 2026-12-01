@@ -21,7 +21,6 @@ if TYPE_CHECKING:
 from model.virtual_filters.property_cues.distribution import Distribution, DistributionMethod
 from view.utility_widgets.jogwheel_spinbox import JogwheelDoubleSpinBox
 
-
 # Per-method UI copy. Centralises the human-readable labels and the unit
 # hints so the dropdown, the "Phase offset" / "Amplitude" labels and the
 # description line under the group stay in sync when the method changes.
@@ -45,7 +44,7 @@ _METHOD_UI: dict[DistributionMethod, dict[str, str]] = {
         "phase_tooltip": (
             "Phase shift applied per fixture index, in seconds. Fixture N "
             "renders the preset as if its own clock were "
-            "amplitude × phase_offset × N seconds ahead. Keyframes that "
+            "amplitude * phase_offset * N seconds ahead. Keyframes that "
             "would run past the step wrap back to its start so every "
             "fixture stays active for the full step."
         ),
@@ -54,7 +53,7 @@ _METHOD_UI: dict[DistributionMethod, dict[str, str]] = {
             "as-is."
         ),
         "description": (
-            "Each fixture is phase-shifted amplitude × phase_offset "
+            "Each fixture is phase-shifted amplitude * phase_offset "
             "seconds further into the preset than the previous one. "
             "Keyframes that would land past the step wrap back to its "
             "start, so the full step shows a phase-shifted wave."
@@ -67,7 +66,7 @@ _METHOD_UI: dict[DistributionMethod, dict[str, str]] = {
         "phase_tooltip": (
             "Radians advanced per fixture index along a sine curve. "
             "π (≈3.14) spans a full half-period; 2π (≈6.28) spans "
-            "one full period. Delay follows (sin(phase_offset × N) + 1) / 2."
+            "one full period. Delay follows (sin(phase_offset * N) + 1) / 2."
         ),
         "amplitude_tooltip": (
             "Peak delay in seconds. The sine output is remapped to [0, "
@@ -84,7 +83,7 @@ _METHOD_UI: dict[DistributionMethod, dict[str, str]] = {
         "amplitude_unit": "seconds",
         "phase_tooltip": (
             "Radians advanced per fixture index along a cosine curve. "
-            "Delay follows (cos(phase_offset × N) + 1) / 2."
+            "Delay follows (cos(phase_offset * N) + 1) / 2."
         ),
         "amplitude_tooltip": (
             "Peak delay in seconds. The cosine output is remapped to [0, "

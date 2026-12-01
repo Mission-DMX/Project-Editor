@@ -4,7 +4,9 @@ DIST_DIR := bin/MissionDMX-Editor.dist
 
 PROJECT_ROOT := $(abspath $(dir $(firstword $(MAKEFILE_LIST))))
 VENV_PY      := $(PROJECT_ROOT)/.venv/bin/python
+VENV_RUFF    := $(PROJECT_ROOT)/.venv/bin/ruff
 PYTHON       ?= $(if $(wildcard $(VENV_PY)),$(VENV_PY),python3)
+RUFF         ?= $(if $(wildcard $(VENV_RUFF)),$(VENV_RUFF),ruff)
 
 build: bin/MissionDMX-Editor.dist/editor
 
@@ -29,6 +31,8 @@ check-doc:
 # ``resource_path("resources/...")`` which resolves relative to the current
 # working directory -- so we chdir to ``src`` before launching pytest.
 test:
+	$(RUFF) check
 	cd $(PROJECT_ROOT)/src && \
 	    PYTHONPATH=$(PROJECT_ROOT)/src:$(PROJECT_ROOT) \
-	    $(PYTHON) -m pytest $(PROJECT_ROOT)/test/unittests
+	    $(PYTHON) -m pytest $(PROJECT_ROOT)/test/unittests \
+	        --cov=$(PROJECT_ROOT)/src --cov-report=term-missing
