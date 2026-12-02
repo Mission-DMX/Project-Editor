@@ -112,11 +112,18 @@ def _load_colorwheel_mappings(
                 else:
                     capability_dmx_value = capability.dmxRange[0]
                 if isinstance(slot_number, int):
-                    wheel_slot = color_wheel.slots[slot_number % len(color_wheel.slots)]
+                    # OFL slotNumber is 1-based (slot 1 is the first wheel slot); the
+                    # fixture's ``slots`` list is 0-indexed. The modulo wraps the
+                    # end-of-wheel repetition (e.g. slot 1 at DMX 131-139 for the
+                    # Hero Spot 230) back onto the first slot.
+                    wheel_slot = color_wheel.slots[(slot_number - 1) % len(color_wheel.slots)]
                     fcl.append((capability_dmx_value, wheel_slot, None))
                 elif isinstance(slot_number, float):
-                    wheel_slot_a = color_wheel.slots[math.floor(slot_number) % len(color_wheel.slots)]
-                    wheel_slot_b = color_wheel.slots[math.ceil(slot_number) % len(color_wheel.slots)]
+                    # Transition slotNumbers like 1.5 identify the interpolation between
+                    # slot 1 (floor-1 = 0) and slot 2 (ceil-1 = 1); shift both ends by
+                    # one to stay in sync with the 0-indexed ``slots`` list.
+                    wheel_slot_a = color_wheel.slots[(math.floor(slot_number) - 1) % len(color_wheel.slots)]
+                    wheel_slot_b = color_wheel.slots[(math.ceil(slot_number) - 1) % len(color_wheel.slots)]
                     fcl.append((capability_dmx_value, wheel_slot_a, wheel_slot_b))
                 else:
                     logger.warning("The channel %s: cannot interpret slotNumber %r.", channel.name, slot_number)

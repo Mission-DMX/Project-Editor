@@ -170,3 +170,58 @@ class ColorToColorWheelTests(unittest.TestCase):
             "120.0:1.0:20",
             extract_colorwheel_mappings_from_fixture(_StubFixture(), selected_slot_index=1),
         )
+
+    def test_used_fixture_colorwheel_mappings_1_based_slot_number(self) -> None:
+        """OFL ``slotNumber`` is 1-based; :func:`_load_colorwheel_mappings` must index 0-based.
+
+        Reproduces the Hero Spot 230 regression where the first WheelSlot capability
+        (``slotNumber: 1``, Open slot) was reading ``slots[1 % 3]`` (= Red) instead of
+        ``slots[0]`` (= Open). The Lua nearest-slot search then anchored white input
+        at the Magenta DMX position instead of the Open one, so the visualizer beam
+        came out purple instead of white.
+        """
+        from unittest.mock import MagicMock
+
+        from model.ofl.fixture import UsedFixture
+        from model.ofl.ofl_fixture import OflFixture
+
+        ofl_json = {
+            "fileName": "test/three-slot-wheel.json",
+            "name": "Test Wheel",
+            "categories": ["Color Changer"],
+            "wheels": {
+                "Color Wheel": {
+                    "slots": [
+                        {"type": "Open"},
+                        {"type": "Color", "name": "red"},
+                        {"type": "Color", "name": "green"},
+                    ],
+                },
+            },
+            "availableChannels": {
+                "Color Wheel": {
+                    "capabilities": [
+                        {"dmxRange": [0, 9], "type": "WheelSlot", "slotNumber": 1},
+                        {"dmxRange": [10, 19], "type": "WheelSlot", "slotNumber": 2},
+                        {"dmxRange": [20, 29], "type": "WheelSlot", "slotNumber": 3},
+                    ],
+                },
+            },
+            "modes": [{"name": "1ch", "channels": ["Color Wheel"]}],
+        }
+        ofl = OflFixture.model_validate(ofl_json)
+        board = MagicMock()
+        board.broadcaster = MagicMock()
+        fixture = UsedFixture(board, ofl, 0, parent_universe=0, start_index=0)
+
+        mappings = fixture.colorwheel_mappings
+        self.assertEqual(len(mappings), 1, "exactly one colour wheel channel expected")
+        _channel, slots = mappings[0]
+        # DMX centres are (0+9)/2=4, (10+19)/2=14, (20+29)/2=24. Each must land on its
+        # authored slot: Open at 4 (slotNumber=1 -> slots[0]), Red at 14, Green at 24 —
+        # proving the 1-based slotNumber is translated to a 0-based ``slots`` list index.
+        actual = [(dmx, slot.type.value, slot.name) for dmx, slot, _b in slots]
+        self.assertEqual(
+            actual,
+            [(4, "Open", ""), (14, "Color", "red"), (24, "Color", "green")],
+        )
