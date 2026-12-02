@@ -57,6 +57,10 @@ class PresetLoaderTest(unittest.TestCase):
         self.assertEqual("position", library["Pan Sweep"].applies_for)
         self.assertEqual("position", library["Tilt Sweep"].applies_for)
         self.assertEqual("color", library["Color Change"].applies_for)
+        self.assertIn("Star", library)
+        self.assertTrue(library["Star"].is_builtin)
+        self.assertEqual("position", library["Star"].applies_for)
+        self.assertEqual(10, len(library["Star"].kf_requests))
 
     def test_user_shadows_builtin(self) -> None:
         """Verify a user preset with the same name shadows its built-in counterpart."""
@@ -96,6 +100,10 @@ class PresetEvaluatorTest(unittest.TestCase):
     def _circle_preset(self) -> EffectPreset:
         library = load_preset_library()
         return library["Circle"]
+
+    def _star_preset(self) -> EffectPreset:
+        library = load_preset_library()
+        return library["Star"]
 
     # The Circle preset ships with 16 keyframes per full rotation. ``seconds``
     # controls one full revolution; with ``seconds=12.8`` each keyframe is
@@ -195,6 +203,106 @@ class PresetEvaluatorTest(unittest.TestCase):
         # Quarter-turn: pan centred, tilt fully extended (0.5 + 0.5 = 1.0).
         self.assertAlmostEqual(0.5, float(pan_value[4].requested_value), places=4)
         self.assertAlmostEqual(1.0, float(tilt_value[4].requested_value), places=4)
+
+    def test_evaluate_circle_with_offset_center(self) -> None:
+        """Verify pan_center / tilt_center hints shift the circle away from the fixture's mechanical centre.
+
+        Lets the user project the circle onto a ceiling (``tilt_center = 1.0``)
+        or an opposite wall (``pan_center = 0.0 / 1.0``) without needing a
+        separate preset per target surface.
+        """
+        preset = self._circle_preset()
+        hints = dict(self._CIRCLE_HINTS)
+        hints["pan_center"] = 0.3
+        hints["tilt_center"] = 0.7
+        requests = evaluate_preset(
+            preset=preset,
+            hint_values=hints,
+            step_start_40hz=0,
+            step_duration_40hz=512,
+            per_child_delay_seconds=0.0,
+        )
+        pan_value = requests["pan_value"]
+        tilt_value = requests["tilt_value"]
+        amp_pan = 1 * 57.2958 / (10 * 540)
+        amp_tilt = 1 * 57.2958 / (10 * 270)
+        # Angle 0: pan = pan_center + amp, tilt = tilt_center.
+        self.assertAlmostEqual(0.3 + amp_pan, float(pan_value[0].requested_value), places=4)
+        self.assertAlmostEqual(0.7, float(tilt_value[0].requested_value), places=4)
+        # Angle π/2 (i=4): pan = pan_center, tilt = tilt_center + amp_tilt.
+        self.assertAlmostEqual(0.3, float(pan_value[4].requested_value), places=4)
+        self.assertAlmostEqual(0.7 + amp_tilt, float(tilt_value[4].requested_value), places=4)
+
+    # The Star preset ships with 10 keyframes (5 outer tips alternating with
+    # 5 inner valleys). Reuse the Circle timing trick: ``seconds=10`` with a
+    # 400-tick step gives one keyframe per 40 ticks.
+    _STAR_HINTS = {
+        "seconds": 10,
+        "size": 1,
+        "distance": 10,
+        "pan_range_deg": 540,
+        "tilt_range_deg": 270,
+        "inner_ratio": 0.381966,
+    }
+
+    def test_evaluate_star(self) -> None:
+        """Verify evaluating the Star preset yields the expected alternating-vertex keyframe stream."""
+        preset = self._star_preset()
+        requests = evaluate_preset(
+            preset=preset,
+            hint_values=self._STAR_HINTS,
+            step_start_40hz=0,
+            step_duration_40hz=400,  # one full star trace
+            per_child_delay_seconds=0.0,
+        )
+        pan_value = requests["pan_value"]
+        tilt_value = requests["tilt_value"]
+        self.assertEqual(10, len(pan_value))
+        self.assertEqual(
+            [i * 40 for i in range(10)],
+            [req.timestep_40hz for req in pan_value],
+        )
+        amp_pan = 1 * 57.2958 / (10 * 540)
+        amp_tilt = 1 * 57.2958 / (10 * 270)
+        inner_ratio = 0.381966
+        # Vertex 0 (outer, top): pan centre, tilt centre + full amp.
+        self.assertAlmostEqual(0.5, float(pan_value[0].requested_value), places=4)
+        self.assertAlmostEqual(0.5 + amp_tilt, float(tilt_value[0].requested_value), places=4)
+        # Vertex 1 (inner): amplitude scaled by inner_ratio.
+        self.assertAlmostEqual(
+            0.5 + amp_pan * inner_ratio * -0.587785,
+            float(pan_value[1].requested_value), places=5,
+        )
+        self.assertAlmostEqual(
+            0.5 + amp_tilt * inner_ratio * 0.809017,
+            float(tilt_value[1].requested_value), places=5,
+        )
+        # Vertex 5 (inner, bottom): pan centre, tilt centre - amp * inner_ratio.
+        self.assertAlmostEqual(0.5, float(pan_value[5].requested_value), places=4)
+        self.assertAlmostEqual(
+            0.5 - amp_tilt * inner_ratio,
+            float(tilt_value[5].requested_value), places=4,
+        )
+
+    def test_evaluate_star_with_offset_center(self) -> None:
+        """Verify pan_center / tilt_center shift the star's centre identically to the Circle."""
+        preset = self._star_preset()
+        hints = dict(self._STAR_HINTS)
+        hints["pan_center"] = 0.25
+        hints["tilt_center"] = 0.9
+        requests = evaluate_preset(
+            preset=preset,
+            hint_values=hints,
+            step_start_40hz=0,
+            step_duration_40hz=400,
+            per_child_delay_seconds=0.0,
+        )
+        pan_value = requests["pan_value"]
+        tilt_value = requests["tilt_value"]
+        amp_tilt = 1 * 57.2958 / (10 * 270)
+        # Vertex 0 (outer, top): pan = pan_center, tilt = tilt_center + amp_tilt.
+        self.assertAlmostEqual(0.25, float(pan_value[0].requested_value), places=4)
+        self.assertAlmostEqual(0.9 + amp_tilt, float(tilt_value[0].requested_value), places=4)
 
     def test_color_hint_rendering(self) -> None:
         """Verify rendering a colour hint produces a ColorHSI keyframe value."""
