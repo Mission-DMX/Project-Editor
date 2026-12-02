@@ -60,6 +60,12 @@ class DimmerBrightnessMixinTest(unittest.TestCase):
                         for has_offset in [True, False]:
                             logger.info("Creating Config Row: %s, Input: %s, Mixin: %s, Out 8bit: %s, Out 16bit: %s, has Offset: %s", row, input_method, mixin_method, output_8b_enabled, output_16b_enabled, has_offset)
                             mixin_filter = DimmerGlobalBrightnessMixinVFilter(scene, f"mixin_filter_r{row}", (0, row * 15))
+                            mixin_filter.update_filter_configuration(
+                                "has_8bit_output", "true" if output_8b_enabled else "false",
+                            )
+                            mixin_filter.update_filter_configuration(
+                                "has_16bit_output", "true" if output_16b_enabled else "false",
+                            )
                             create_input(input_method, mixin_filter, False)
                             create_input(mixin_method, mixin_filter, True)
 

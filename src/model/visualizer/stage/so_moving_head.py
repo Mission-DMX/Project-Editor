@@ -173,7 +173,16 @@ class MovingHead(StageObject):
 
         if loaded_device_config and "movement" in loaded_device_config:
             dc = loaded_device_config
-            if "pan_tilt_range" not in dc["movement"]:
+            stored_range = dc["movement"].get("pan_tilt_range")
+            # Also treat the legacy 2-tuple (pan_span, tilt_span) form as absent: it
+            # assumes axes centred on 0, which is wrong for fixtures with asymmetric
+            # OFL ranges (e.g. Hero Spot 230: pan 0..540, tilt 0..260). The visualizer
+            # widget's refresh pass will substitute a fixture-derived 4-tuple once the
+            # board configuration is available; until then the symmetric default is
+            # a saner fallback than a misleading legacy span.
+            if stored_range is None or (
+                isinstance(stored_range, (list, tuple)) and len(stored_range) == 2
+            ):
                 from model.visualizer.dmx.dmx_parser import default_pan_tilt_range
 
                 dc["movement"]["pan_tilt_range"] = default_pan_tilt_range()

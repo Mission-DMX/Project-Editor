@@ -78,6 +78,30 @@ SAVE_BUTTON_DEACTIVATE_MSG: proto.Console_pb2.button_state_change = proto.Consol
     new_state=proto.Console_pb2.ButtonState.BS_SET_LED_NOT_ACTIVE,
 )
 
+# LED-off messages for the buttons the property-cue editor's XTouch bridge
+# lights up while open. The bridge sends ad-hoc messages at runtime (via
+# ``_led_scope.LedScope``); these constants exist so ``_cleanup_xtouch``
+# can blank them on application close as a safety net in case the bridge
+# was never cleanly stopped.
+_PROPCUE_INACTIVE_BUTTONS = (
+    proto.Console_pb2.ButtonCode.BTN_LATCH,
+    proto.Console_pb2.ButtonCode.BTN_READOFF_GOTO,
+    proto.Console_pb2.ButtonCode.BTN_ALT,
+    proto.Console_pb2.ButtonCode.BTN_TOUCH,
+    proto.Console_pb2.ButtonCode.BTN_UP_UP,
+    proto.Console_pb2.ButtonCode.BTN_DOWN_DOWN,
+    proto.Console_pb2.ButtonCode.BTN_LEFT_LEFT,
+    proto.Console_pb2.ButtonCode.BTN_RIGHT_RIGHT,
+    proto.Console_pb2.ButtonCode.BTN_ENTER_ENTER,
+)
+PROPCUE_BUTTON_INACTIVE_MSGS: tuple[proto.Console_pb2.button_state_change, ...] = tuple(
+    proto.Console_pb2.button_state_change(
+        button=btn,
+        new_state=proto.Console_pb2.ButtonState.BS_SET_LED_NOT_ACTIVE,
+    )
+    for btn in _PROPCUE_INACTIVE_BUTTONS
+)
+
 
 class XTouchMessages:
     """Messages to the XTouch."""
@@ -126,5 +150,7 @@ class XTouchMessages:
         self._send(VIEW_NOT_COLOR_MSG)
         self._send(VIEW_NOT_TEMPERATURE_MSG)
         self._send(SAVE_BUTTON_DEACTIVATE_MSG)
+        for msg in PROPCUE_BUTTON_INACTIVE_MSGS:
+            self._send(msg)
         set_seven_seg_display_content(" " * 12, update_from_gui=True)
         QApplication.processEvents()

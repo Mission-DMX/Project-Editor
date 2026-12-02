@@ -1,0 +1,219 @@
+"""Shared helpers for the per-property editors."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from PySide6.QtWidgets import (
+    QButtonGroup,
+    QCheckBox,
+    QComboBox,
+    QFormLayout,
+    QGroupBox,
+    QLabel,
+    QRadioButton,
+    QWidget,
+)
+
+if TYPE_CHECKING:
+    from PySide6.QtCore import SignalInstance
+
+from model.virtual_filters.property_cues.distribution import Distribution, DistributionMethod
+from view.utility_widgets.jogwheel_spinbox import JogwheelDoubleSpinBox
+
+# Per-method UI copy. Centralises the human-readable labels and the unit
+# hints so the dropdown, the "Phase offset" / "Amplitude" labels and the
+# description line under the group stay in sync when the method changes.
+# Formula references the generator in :mod:`distribution` directly.
+_METHOD_UI: dict[DistributionMethod, dict[str, str]] = {
+    DistributionMethod.CONSTANT: {
+        "label": "Constant (all fixtures in sync)",
+        "phase_unit": "",
+        "amplitude_unit": "",
+        "phase_tooltip": "Unused for Constant.",
+        "amplitude_tooltip": "Unused for Constant.",
+        "description": (
+            "No per-fixture delay. Every selected fixture renders the "
+            "preset from the start of the step."
+        ),
+    },
+    DistributionMethod.PHASE_LINEAR: {
+        "label": "Linear (seconds per fixture)",
+        "phase_unit": "seconds / fixture",
+        "amplitude_unit": "multiplier",
+        "phase_tooltip": (
+            "Phase shift applied per fixture index, in seconds. Fixture N "
+            "renders the preset as if its own clock were "
+            "amplitude * phase_offset * N seconds ahead. Keyframes that "
+            "would run past the step wrap back to its start so every "
+            "fixture stays active for the full step."
+        ),
+        "amplitude_tooltip": (
+            "Scales the per-fixture phase shift. 1.0 → use phase_offset "
+            "as-is."
+        ),
+        "description": (
+            "Each fixture is phase-shifted amplitude * phase_offset "
+            "seconds further into the preset than the previous one. "
+            "Keyframes that would land past the step wrap back to its "
+            "start, so the full step shows a phase-shifted wave."
+        ),
+    },
+    DistributionMethod.PHASE_SIN: {
+        "label": "Sine wave (radians per fixture)",
+        "phase_unit": "radians / fixture",
+        "amplitude_unit": "seconds",
+        "phase_tooltip": (
+            "Radians advanced per fixture index along a sine curve. "
+            "π (≈3.14) spans a full half-period; 2π (≈6.28) spans "
+            "one full period. Delay follows (sin(phase_offset * N) + 1) / 2."
+        ),
+        "amplitude_tooltip": (
+            "Peak delay in seconds. The sine output is remapped to [0, "
+            "amplitude]."
+        ),
+        "description": (
+            "Delay traces a sine curve across fixture indices, remapped "
+            "to a non-negative value up to amplitude seconds."
+        ),
+    },
+    DistributionMethod.PHASE_COS: {
+        "label": "Cosine wave (radians per fixture)",
+        "phase_unit": "radians / fixture",
+        "amplitude_unit": "seconds",
+        "phase_tooltip": (
+            "Radians advanced per fixture index along a cosine curve. "
+            "Delay follows (cos(phase_offset * N) + 1) / 2."
+        ),
+        "amplitude_tooltip": (
+            "Peak delay in seconds. The cosine output is remapped to [0, "
+            "amplitude]."
+        ),
+        "description": (
+            "Delay traces a cosine curve across fixture indices, "
+            "remapped to a non-negative value up to amplitude seconds."
+        ),
+    },
+    DistributionMethod.PHASE_SAW: {
+        "label": "Sawtooth (radians per fixture)",
+        "phase_unit": "radians / fixture",
+        "amplitude_unit": "seconds",
+        "phase_tooltip": (
+            "Radians advanced per fixture index along a sawtooth ramp. "
+            "Delay ramps linearly from 0 to amplitude as the phase sweeps "
+            "0 → 2π, then wraps."
+        ),
+        "amplitude_tooltip": (
+            "Peak delay in seconds. The sawtooth sweeps from 0 to this value."
+        ),
+        "description": (
+            "Delay sweeps linearly from 0 to amplitude seconds across "
+            "fixtures, wrapping every 2π radians of phase."
+        ),
+    },
+}
+
+
+class DistributionControls(QGroupBox):
+    """Distribution method + numeric parameters group."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__("Distribution", parent)
+        layout = QFormLayout()
+        self._method = QComboBox()
+        for m in DistributionMethod:
+            ui = _METHOD_UI.get(m, {})
+            self._method.addItem(ui.get("label", m.value), m)
+        self._phase_offset = JogwheelDoubleSpinBox()
+        self._phase_offset.setRange(-1000.0, 1000.0)
+        self._phase_offset.setDecimals(4)
+        self._amplitude = JogwheelDoubleSpinBox()
+        self._amplitude.setRange(-1000.0, 1000.0)
+        self._amplitude.setDecimals(4)
+        self._amplitude.setValue(1.0)
+        self._introduction_only = QCheckBox("Introduction delay only")
+        self._phase_label = QLabel("Phase offset")
+        self._amplitude_label = QLabel("Amplitude")
+        layout.addRow("Method", self._method)
+        layout.addRow(self._phase_label, self._phase_offset)
+        layout.addRow(self._amplitude_label, self._amplitude)
+        layout.addRow("", self._introduction_only)
+        self._description = QLabel()
+        self._description.setWordWrap(True)
+        self._description.setStyleSheet("color: gray; font-size: 10px;")
+        layout.addRow(self._description)
+        self.setLayout(layout)
+        self._method.currentIndexChanged.connect(self._refresh_method_ui)
+        self._refresh_method_ui()
+
+    def _refresh_method_ui(self) -> None:
+        """Sync the Phase offset / Amplitude label suffix, tooltips, and description.
+
+        Called when the user picks a new method in the dropdown. Keeps the
+        inputs enabled even for CONSTANT so the previously-dialed numbers
+        don't disappear on a round-trip; the compiler still ignores them
+        for CONSTANT (``delay_for_child`` returns 0).
+        """
+        method = self._method.currentData() or DistributionMethod.CONSTANT
+        ui = _METHOD_UI.get(method, {})
+        phase_unit = ui.get("phase_unit", "")
+        amp_unit = ui.get("amplitude_unit", "")
+        self._phase_label.setText(
+            f"Phase offset ({phase_unit})" if phase_unit else "Phase offset",
+        )
+        self._amplitude_label.setText(
+            f"Amplitude ({amp_unit})" if amp_unit else "Amplitude",
+        )
+        self._phase_offset.setToolTip(ui.get("phase_tooltip", ""))
+        self._amplitude.setToolTip(ui.get("amplitude_tooltip", ""))
+        self._description.setText(ui.get("description", ""))
+
+    def set_distribution(self, dist: Distribution) -> None:
+        for i in range(self._method.count()):
+            if self._method.itemData(i) == dist.method:
+                self._method.setCurrentIndex(i)
+                break
+        self._phase_offset.setValue(dist.phase_offset)
+        self._amplitude.setValue(dist.amplitude)
+        self._introduction_only.setChecked(dist.introduction_delay_only)
+
+    def distribution(self) -> Distribution:
+        method = self._method.currentData() or DistributionMethod.CONSTANT
+        return Distribution(
+            method=method,
+            phase_offset=float(self._phase_offset.value()),
+            amplitude=float(self._amplitude.value()),
+            introduction_delay_only=self._introduction_only.isChecked(),
+        )
+
+
+class ModeToggle(QGroupBox):
+    """Radio button pair for manual vs preset mode."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__("Mode", parent)
+        from PySide6.QtWidgets import QHBoxLayout
+        layout = QHBoxLayout()
+        self._manual = QRadioButton("Manual")
+        self._preset = QRadioButton("Preset")
+        self._manual.setChecked(True)
+        self._group = QButtonGroup(self)
+        self._group.addButton(self._manual, 0)
+        self._group.addButton(self._preset, 1)
+        layout.addWidget(self._manual)
+        layout.addWidget(self._preset)
+        self.setLayout(layout)
+
+    @property
+    def is_manual(self) -> bool:
+        return self._manual.isChecked()
+
+    def set_manual(self, manual: bool) -> None:
+        if manual:
+            self._manual.setChecked(True)
+        else:
+            self._preset.setChecked(True)
+
+    @property
+    def toggled_signal(self) -> SignalInstance:
+        return self._manual.toggled
