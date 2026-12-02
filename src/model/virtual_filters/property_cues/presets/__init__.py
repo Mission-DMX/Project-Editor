@@ -9,6 +9,7 @@ for a given step duration and per-child delay.
 
 from model.virtual_filters.property_cues.presets.evaluator import evaluate_preset
 from model.virtual_filters.property_cues.presets.loader import (
+    builtin_preset_names,
     load_preset_library,
     reload_preset_library,
 )
@@ -24,6 +25,7 @@ __all__ = [
     "PresetHintSpec",
     "PresetHintType",
     "PresetKeyFrameEntry",
+    "builtin_preset_names",
     "evaluate_preset",
     "load_preset_library",
     "reload_preset_library",

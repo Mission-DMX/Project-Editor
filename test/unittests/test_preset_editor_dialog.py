@@ -48,7 +48,7 @@ class PresetEditorDialogTests(unittest.TestCase):
 
         user_dir = self._tmpdir()
         dialog = PresetEditorDialog(user_dir=user_dir)
-        dialog._applies_combo.setCurrentText("dimmer")
+        dialog._set_only_applies_for("dimmer")
         dialog._name_edit.setText("Test")
         dialog._description_edit.setPlainText("Just a tiny preset.")
         dialog._add_hint_row(hint_id="speed", hint_type="float", default="60")
@@ -109,6 +109,89 @@ class PresetEditorDialogTests(unittest.TestCase):
         self.assertFalse((user_dir / "Shipped.json").is_file())
         self.assertEqual(shipped_bytes, builtin_path.read_bytes(), "built-in preset must not be modified")
 
+    def test_open_folder_creates_and_opens_user_dir(self) -> None:
+        """The "Open preset folder" button must create the dir and hand it to the OS."""
+        from PySide6.QtCore import QUrl
+        from view.show_mode.editor.node_editor_widgets.property_cue_editor.preset_editor import (
+            dialog as dialog_module,
+        )
+
+        user_dir = self._tmpdir() / "freshly_created"
+        self.assertFalse(user_dir.exists())
+        editor = dialog_module.PresetEditorDialog(user_dir=user_dir)
+
+        opened: list[QUrl] = []
+
+        class _StubDesktopServices:
+            @staticmethod
+            def openUrl(url: QUrl) -> bool:
+                opened.append(url)
+                return True
+
+        original = dialog_module.QDesktopServices
+        dialog_module.QDesktopServices = _StubDesktopServices  # type: ignore[assignment]
+        try:
+            editor._on_open_folder_clicked()
+        finally:
+            dialog_module.QDesktopServices = original  # type: ignore[assignment]
+
+        self.assertTrue(user_dir.is_dir(),
+                        "Clicking Open preset folder must create the directory if missing")
+        self.assertEqual(1, len(opened))
+        self.assertEqual(str(user_dir), opened[0].toLocalFile())
+
+    def test_shadow_builtin_name_requires_confirmation(self) -> None:
+        """Saving under a built-in's name must prompt and respect No.
+
+        The prompt is non-blocking (:class:`YesNoDialog`), so the test
+        intercepts :meth:`_prompt_shadow_builtin` and simulates "No" by
+        simply not invoking the ``on_yes`` callback.
+        """
+        from view.show_mode.editor.node_editor_widgets.property_cue_editor.preset_editor.dialog import (
+            PresetEditorDialog,
+        )
+
+        user_dir = self._tmpdir()
+        dialog = PresetEditorDialog(user_dir=user_dir)
+        dialog._set_only_applies_for("position")
+        dialog._name_edit.setText("Circle")  # matches a shipped built-in
+        dialog._add_kf_row(duration_expr="1.0")
+
+        prompted: list[str] = []
+
+        def refuse(name: str, _on_yes: object) -> None:
+            prompted.append(name)
+
+        dialog._prompt_shadow_builtin = refuse  # type: ignore[assignment]
+        dialog._save()
+
+        self.assertEqual(["Circle"], prompted,
+                         "User must be asked before shadowing a built-in preset")
+        self.assertEqual([], list(user_dir.glob("*.json")),
+                         "Refusing the confirmation must not write a preset file")
+        self.assertIsNone(dialog.result_preset())
+
+    def test_shadow_builtin_name_accepting_writes_file(self) -> None:
+        """Confirming the shadow prompt must proceed with the save."""
+        from view.show_mode.editor.node_editor_widgets.property_cue_editor.preset_editor.dialog import (
+            PresetEditorDialog,
+        )
+
+        user_dir = self._tmpdir()
+        dialog = PresetEditorDialog(user_dir=user_dir)
+        dialog._set_only_applies_for("position")
+        dialog._name_edit.setText("Circle")  # matches a shipped built-in
+        dialog._add_kf_row(duration_expr="1.0")
+
+        # Simulate "Yes" by firing the ``on_yes`` callback the prompt would
+        # pass to YesNoDialog.
+        dialog._prompt_shadow_builtin = lambda _name, on_yes: on_yes()  # type: ignore[assignment]
+        dialog._save()
+
+        self.assertTrue((user_dir / "Circle.json").is_file(),
+                        "Confirming the prompt must write the preset to the user dir")
+        self.assertIsNotNone(dialog.result_preset())
+
     def test_validation_failure_shows_msgbox(self) -> None:
         """Verify an invalid preset name shows a warning QMessageBox and writes no file."""
         from view.show_mode.editor.node_editor_widgets.property_cue_editor.preset_editor.dialog import (
@@ -117,7 +200,7 @@ class PresetEditorDialogTests(unittest.TestCase):
 
         user_dir = self._tmpdir()
         dialog = PresetEditorDialog(user_dir=user_dir)
-        dialog._applies_combo.setCurrentText("dimmer")
+        dialog._set_only_applies_for("dimmer")
         dialog._name_edit.setText("")
 
         self.assertFalse(dialog.isVisible())
@@ -142,16 +225,20 @@ class PresetEditorDialogTests(unittest.TestCase):
         self.assertIsNone(dialog.result_preset())
 
     def test_dialog_lists_applicable_properties(self) -> None:
-        """Verify the applies-to combo lists the expected property targets."""
+        """Verify the applies-to list exposes the expected property targets."""
+        from PySide6.QtCore import Qt
         from view.show_mode.editor.node_editor_widgets.property_cue_editor.preset_editor.dialog import (
             PresetEditorDialog,
         )
 
         user_dir = self._tmpdir()
         dialog = PresetEditorDialog(user_dir=user_dir)
-        items = [dialog._applies_combo.itemText(i) for i in range(dialog._applies_combo.count())]
+        ids = [
+            dialog._applies_list.item(i).data(Qt.ItemDataRole.UserRole)
+            for i in range(dialog._applies_list.count())
+        ]
         for expected in ("dimmer", "position", "color"):
-            self.assertIn(expected, items)
+            self.assertIn(expected, ids)
 
     def test_keyframe_entry_round_trips(self) -> None:
         """Verify a keyframe entry with channel expressions round-trips through save and load."""
@@ -162,7 +249,7 @@ class PresetEditorDialogTests(unittest.TestCase):
 
         user_dir = self._tmpdir()
         dialog = PresetEditorDialog(user_dir=user_dir)
-        dialog._applies_combo.setCurrentText("position")
+        dialog._set_only_applies_for("position")
         dialog._name_edit.setText("Posed")
         dialog._add_kf_row(
             duration_expr="2.5",
@@ -218,7 +305,7 @@ class PresetEditorDialogTests(unittest.TestCase):
         )
         user_dir = self._tmpdir()
         dialog = PresetEditorDialog(user_dir=user_dir)
-        dialog._applies_combo.setCurrentText("dimmer")
+        dialog._set_only_applies_for("dimmer")
         dialog._name_edit.setText("Hero Spot / foo")
         dialog._save()
         files = sorted(p.name for p in user_dir.glob("*.json"))
@@ -234,7 +321,7 @@ class PresetEditorDialogTests(unittest.TestCase):
         )
         user_dir = self._tmpdir()
         dialog = PresetEditorDialog(user_dir=user_dir)
-        dialog._applies_combo.setCurrentText("dimmer")
+        dialog._set_only_applies_for("dimmer")
         dialog._name_edit.setText("OriginalName")
         dialog._save()
         self.assertTrue((user_dir / "OriginalName.json").is_file())
@@ -258,14 +345,14 @@ class PresetEditorDialogTests(unittest.TestCase):
         )
         user_dir = self._tmpdir()
         dialog = PresetEditorDialog(user_dir=user_dir)
-        dialog._applies_combo.setCurrentText("position")
+        dialog._set_only_applies_for("position")
         dialog._add_kf_row(
             duration_expr="1.0",
             channel_exprs={"pan_value": "42", "tilt_value": "17"},
         )
         # Switch to a different applies_for and back.
-        dialog._applies_combo.setCurrentText("dimmer")
-        dialog._applies_combo.setCurrentText("position")
+        dialog._set_only_applies_for("dimmer")
+        dialog._set_only_applies_for("position")
         # The pan_value and tilt_value expressions must still be in place
         # because they live in the passthrough map when position's columns
         # are rebuilt.
@@ -275,6 +362,212 @@ class PresetEditorDialogTests(unittest.TestCase):
         self.assertIn("tilt_value", exprs[0]["channels"])
         self.assertEqual("42", exprs[0]["channels"]["pan_value"])
         self.assertEqual("17", exprs[0]["channels"]["tilt_value"])
+
+    def test_load_builtin_resets_original_source(self) -> None:
+        """Importing a built-in via the Load button must not point save at the built-in file."""
+        from model.virtual_filters.property_cues.presets import (
+            EffectPreset,
+            PresetHintSpec,
+            PresetHintType,
+            PresetKeyFrameEntry,
+        )
+        from view.show_mode.editor.node_editor_widgets.property_cue_editor.preset_editor.dialog import (
+            PresetEditorDialog,
+        )
+
+        user_dir = self._tmpdir()
+        builtin_dir = self._tmpdir()
+        builtin_path = builtin_dir / "Shipped.json"
+        builtin_path.write_text("{}", encoding="utf-8")
+        shipped = EffectPreset(
+            name="Shipped",
+            description="Shipped preset",
+            applies_for="dimmer",
+            hints=(PresetHintSpec(id="speed", type=PresetHintType.FLOAT, default=60),),
+            kf_requests=(PresetKeyFrameEntry(duration_expr="1.0", channel_exprs={"brightness_raw": "0"}),),
+            source_path=str(builtin_path),
+            is_builtin=True,
+        )
+
+        # Seed the dialog with a user preset so _clear_all has something to reset.
+        user_existing = EffectPreset(
+            name="MyUser",
+            description="",
+            applies_for="dimmer",
+            hints=(PresetHintSpec(id="x", type=PresetHintType.FLOAT, default=0),),
+            kf_requests=(PresetKeyFrameEntry(duration_expr="1.0", channel_exprs={}),),
+            source_path=str(user_dir / "MyUser.json"),
+            is_builtin=False,
+        )
+        (user_dir / "MyUser.json").write_text("{}", encoding="utf-8")
+        dialog = PresetEditorDialog(existing=user_existing, user_dir=user_dir)
+        self.assertIsNotNone(dialog._original_source_path)
+        self.assertEqual(1, dialog._hints_table.rowCount())
+
+        dialog._clear_all()
+        dialog._populate_from(shipped)
+
+        self.assertIsNone(dialog._original_source_path,
+                          "Loading a built-in must not wire save to overwrite it")
+        self.assertEqual(1, dialog._hints_table.rowCount(),
+                         "_clear_all should prevent hints from accumulating")
+        self.assertEqual("Shipped", dialog._name_edit.text())
+
+    def test_load_picker_lists_user_and_builtin(self) -> None:
+        """The picker groups user and built-in presets and returns the selection."""
+        from model.virtual_filters.property_cues.presets import (
+            EffectPreset,
+            PresetHintSpec,
+            PresetHintType,
+            PresetKeyFrameEntry,
+        )
+        from view.show_mode.editor.node_editor_widgets.property_cue_editor.preset_editor.dialog import (
+            _PresetPickerDialog,
+        )
+
+        user_preset = EffectPreset(
+            name="Alpha",
+            description="user one",
+            applies_for="dimmer",
+            hints=(PresetHintSpec(id="x", type=PresetHintType.FLOAT, default=0),),
+            kf_requests=(PresetKeyFrameEntry(duration_expr="1.0", channel_exprs={}),),
+            source_path="/tmp/Alpha.json",
+            is_builtin=False,
+        )
+        builtin_preset = EffectPreset(
+            name="Beta",
+            description="built-in one",
+            applies_for="dimmer",
+            hints=(PresetHintSpec(id="x", type=PresetHintType.FLOAT, default=0),),
+            kf_requests=(PresetKeyFrameEntry(duration_expr="1.0", channel_exprs={}),),
+            source_path="/tmp/Beta.json",
+            is_builtin=True,
+        )
+
+        picker = _PresetPickerDialog([user_preset, builtin_preset])
+        labels = [picker._list.item(i).text() for i in range(picker._list.count())]
+        self.assertIn("Alpha", labels)
+        self.assertIn("Beta", labels)
+        self.assertTrue(any("User presets" in label for label in labels))
+        self.assertTrue(any("Built-in presets" in label for label in labels))
+
+    def test_multi_property_checks_add_columns(self) -> None:
+        """Checking a second property must add that property's channels as kf columns."""
+        from PySide6.QtCore import Qt
+        from view.show_mode.editor.node_editor_widgets.property_cue_editor.preset_editor.dialog import (
+            PresetEditorDialog,
+        )
+        user_dir = self._tmpdir()
+        dialog = PresetEditorDialog(user_dir=user_dir)
+        dialog._set_only_applies_for("position")
+        single_cols = dialog._kf_table.columnCount()
+
+        # Check dimmer in addition; brightness_raw must become a column.
+        for row in range(dialog._applies_list.count()):
+            item = dialog._applies_list.item(row)
+            if item.data(Qt.ItemDataRole.UserRole) == "dimmer":
+                item.setCheckState(Qt.CheckState.Checked)
+                break
+        self.assertGreater(dialog._kf_table.columnCount(), single_cols,
+                           "Enabling a second property must widen the kf table")
+        headers = [
+            dialog._kf_table.horizontalHeaderItem(c).text()
+            for c in range(dialog._kf_table.columnCount())
+            if dialog._kf_table.horizontalHeaderItem(c) is not None
+        ]
+        self.assertIn("pan_value", headers)
+        self.assertIn("brightness_raw", headers)
+
+    def test_at_least_one_property_must_stay_checked(self) -> None:
+        """Unchecking the last checked property must snap back to checked."""
+        from PySide6.QtCore import Qt
+        from view.show_mode.editor.node_editor_widgets.property_cue_editor.preset_editor.dialog import (
+            PresetEditorDialog,
+        )
+        user_dir = self._tmpdir()
+        dialog = PresetEditorDialog(user_dir=user_dir)
+        dialog._set_only_applies_for("dimmer")
+        # Attempt to uncheck the one remaining property.
+        for row in range(dialog._applies_list.count()):
+            item = dialog._applies_list.item(row)
+            if item.data(Qt.ItemDataRole.UserRole) == "dimmer":
+                item.setCheckState(Qt.CheckState.Unchecked)
+                break
+        self.assertEqual(["dimmer"], dialog._checked_property_ids(),
+                         "Dialog must enforce at least one checked property")
+
+    def test_populate_auto_checks_properties_whose_channels_are_authored(self) -> None:
+        """Loading pan_sweep must auto-check dimmer so brightness_raw appears as a column."""
+        from model.virtual_filters.property_cues.presets import (
+            EffectPreset,
+            PresetHintSpec,
+            PresetHintType,
+            PresetKeyFrameEntry,
+        )
+        from view.show_mode.editor.node_editor_widgets.property_cue_editor.preset_editor.dialog import (
+            PresetEditorDialog,
+        )
+        user_dir = self._tmpdir()
+        preset = EffectPreset(
+            name="PanSweepish",
+            description="",
+            applies_for="position",
+            hints=(PresetHintSpec(id="x", type=PresetHintType.FLOAT, default=0),),
+            kf_requests=(
+                PresetKeyFrameEntry(
+                    duration_expr="1.0",
+                    channel_exprs={"pan_value": "0", "brightness_raw": "0.5"},
+                ),
+            ),
+            source_path=str(user_dir / "PanSweepish.json"),
+            is_builtin=False,
+        )
+        (user_dir / "PanSweepish.json").write_text("{}", encoding="utf-8")
+
+        dialog = PresetEditorDialog(existing=preset, user_dir=user_dir)
+        checked = dialog._checked_property_ids()
+        self.assertIn("position", checked)
+        self.assertIn("dimmer", checked)
+        headers = [
+            dialog._kf_table.horizontalHeaderItem(c).text()
+            for c in range(dialog._kf_table.columnCount())
+            if dialog._kf_table.horizontalHeaderItem(c) is not None
+        ]
+        self.assertIn("brightness_raw", headers)
+        self.assertIn("pan_value", headers)
+
+    def test_multi_property_save_round_trips_channels(self) -> None:
+        """Saving a multi-property preset must persist channels from every selected property."""
+        from PySide6.QtCore import Qt
+        from model.virtual_filters.property_cues.presets import load_preset_library
+        from view.show_mode.editor.node_editor_widgets.property_cue_editor.preset_editor.dialog import (
+            PresetEditorDialog,
+        )
+
+        user_dir = self._tmpdir()
+        dialog = PresetEditorDialog(user_dir=user_dir)
+        dialog._set_only_applies_for("position")
+        for row in range(dialog._applies_list.count()):
+            item = dialog._applies_list.item(row)
+            if item.data(Qt.ItemDataRole.UserRole) == "dimmer":
+                item.setCheckState(Qt.CheckState.Checked)
+                break
+        dialog._name_edit.setText("CrossProp")
+        dialog._add_kf_row(
+            duration_expr="2.0",
+            channel_exprs={"pan_value": "0.5", "brightness_raw": "0.8"},
+        )
+        dialog._save()
+
+        empty_builtin = self._tmpdir()
+        library = load_preset_library(builtin_dir=str(empty_builtin), user_dir=str(user_dir))
+        self.assertIn("CrossProp", library)
+        preset = library["CrossProp"]
+        self.assertEqual("position", preset.applies_for)
+        self.assertEqual(1, len(preset.kf_requests))
+        channels = preset.kf_requests[0].channel_exprs
+        self.assertEqual("0.5", channels.get("pan_value"))
+        self.assertEqual("0.8", channels.get("brightness_raw"))
 
     def test_color_hint_default_preserved_on_round_trip(self) -> None:
         """Regression: colour hint defaults are preserved as the ``"H,S,I"`` string."""

@@ -37,8 +37,15 @@ class PresetLoaderTest(unittest.TestCase):
     """Loading and precedence of built-in and user presets."""
 
     def test_builtin_presets_load(self) -> None:
-        """Verify the built-in presets (Circle, sweeps, Color Change) are available in the library."""
-        library = load_preset_library()
+        """Verify the built-in presets (Circle, sweeps, Color Change) are available in the library.
+
+        An empty user_dir is passed so this test is deterministic regardless of
+        what the developer has locally saved under ``~/.local/share/missionDMX``
+        — the preset editor's import/save flow can legitimately shadow a
+        built-in with a same-named user copy.
+        """
+        with tempfile.TemporaryDirectory() as empty_user_dir:
+            library = load_preset_library(user_dir=empty_user_dir)
         self.assertIn("Circle", library)
         self.assertTrue(library["Circle"].is_builtin)
         self.assertEqual("position", library["Circle"].applies_for)

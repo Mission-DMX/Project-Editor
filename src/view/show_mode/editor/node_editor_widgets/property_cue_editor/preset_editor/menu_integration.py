@@ -1,7 +1,7 @@
 """Main-menu integration helper for the preset editor dialog.
 
 Call ``install_main_menu_entry(main_window)`` from the main window setup
-to attach the preset editor to the Edit / Tools menu.
+to attach the preset editor to the Tools menu.
 """
 
 from __future__ import annotations
@@ -15,7 +15,12 @@ if TYPE_CHECKING:
 
 
 def install_main_menu_entry(main_window: QMainWindow) -> None:
-    """Add a "Property-cue presets..." action under the "Edit" or "Tools" menu."""
+    """Add a "Preset Editor" action under the "Tools" menu.
+
+    The preset system is shared across property-cue vfilters today and will
+    be reused by other filters in the future, so the entry lives under
+    "Tools" rather than a filter-specific submenu.
+    """
     menubar = main_window.menuBar()
     target_menu = None
     for action in menubar.actions():
@@ -23,14 +28,23 @@ def install_main_menu_entry(main_window: QMainWindow) -> None:
         if menu is None:
             continue
         title = (menu.title() or "").replace("&", "").strip().lower()
-        if title in {"edit", "tools"}:
+        if title == "tools":
             target_menu = menu
             break
     if target_menu is None:
         target_menu = menubar.addMenu("Tools")
-    action = QAction("Property-cue presets...", main_window)
+    action = QAction("Preset Editor", main_window)
     action.triggered.connect(lambda _checked=False: _open_dialog(main_window))
-    target_menu.addAction(action)
+    # Insert before the first separator so the entry sits with other
+    # dialog-launching tool actions rather than falling in with the
+    # terminal / dock toggles below the separator.
+    first_separator = next(
+        (act for act in target_menu.actions() if act.isSeparator()), None,
+    )
+    if first_separator is not None:
+        target_menu.insertAction(first_separator, action)
+    else:
+        target_menu.addAction(action)
 
 
 def _open_dialog(parent: QWidget | None) -> None:

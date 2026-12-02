@@ -16,16 +16,25 @@ import json
 import re
 from logging import getLogger
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+from PySide6.QtCore import Qt, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
     QGroupBox,
+    QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPushButton,
     QTableWidget,
@@ -45,9 +54,12 @@ from model.virtual_filters.property_cues.presets import (
     PresetHintSpec,
     PresetHintType,
     PresetKeyFrameEntry,
+    builtin_preset_names,
+    load_preset_library,
     reload_preset_library,
 )
 from model.virtual_filters.property_cues.presets.schema import validate
+from view.show_mode.editor.node_editor_widgets.cue_editor.yes_no_dialog import YesNoDialog
 from view.utility_widgets.jogwheel_spinbox import JogwheelDoubleSpinBox, JogwheelSpinBox
 
 logger = getLogger(__name__)
@@ -137,9 +149,38 @@ class PresetEditorDialog(QDialog):
         # colour defaults don't get coerced through the float spin box.
         self._populating = False
 
-        self._applies_combo = QComboBox()
-        self._applies_combo.addItems(_APPLIES_FOR_CHOICES)
-        self._applies_combo.currentTextChanged.connect(self._on_applies_changed)
+        self._load_button = QPushButton("Load preset...")
+        self._load_button.clicked.connect(self._on_load_clicked)
+        self._open_folder_button = QPushButton("Open preset folder")
+        self._open_folder_button.clicked.connect(self._on_open_folder_clicked)
+        self._picker_dialog: _PresetPickerDialog | None = None
+        self._shadow_dialog: YesNoDialog | None = None
+
+        # Multi-check applies-for: presets like Pan Sweep need to drive channels
+        # from several properties (position + dimmer) in one kf_requests entry.
+        # Checking multiple items adds every property's channels to the
+        # keyframe table; ``applies_for`` on disk stores the id the user
+        # checked *first* (tracked in ``_check_order``) so the preset panel
+        # still filters cleanly on it and the user stays in control of which
+        # property is the "primary" target.
+        self._check_order: list[str] = []
+        self._applies_list = QListWidget()
+        self._applies_list.setSelectionMode(QListWidget.SelectionMode.NoSelection)
+        for prop in properties_in_order():
+            item = QListWidgetItem(prop.label)
+            item.setData(Qt.ItemDataRole.UserRole, prop.id)
+            item.setFlags(
+                (item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                & ~Qt.ItemFlag.ItemIsSelectable,
+            )
+            item.setCheckState(Qt.CheckState.Unchecked)
+            self._applies_list.addItem(item)
+        if self._applies_list.count() > 0:
+            first = self._applies_list.item(0)
+            first.setCheckState(Qt.CheckState.Checked)
+            self._check_order.append(first.data(Qt.ItemDataRole.UserRole))
+        self._applies_list.setMaximumHeight(140)
+        self._applies_list.itemChanged.connect(self._on_applies_item_changed)
 
         self._name_edit = QLineEdit()
         self._description_edit = QTextEdit()
@@ -152,7 +193,15 @@ class PresetEditorDialog(QDialog):
         self._add_hint_button.clicked.connect(lambda: self._add_hint_row())  # noqa: PLW0108 - prevents Qt passing checked bool as hint_id positional
 
         self._kf_table = QTableWidget(0, 1)
-        self._kf_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        # Interactive resize + default column size so that selecting many
+        # properties (and thus many channel columns) produces a horizontal
+        # scrollbar rather than squashing cells until expressions are
+        # unreadable.
+        kf_header = self._kf_table.horizontalHeader()
+        kf_header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        kf_header.setDefaultSectionSize(120)
+        kf_header.setStretchLastSection(False)
+        self._kf_table.setHorizontalScrollMode(QTableWidget.ScrollMode.ScrollPerPixel)
         self._add_kf_button = QPushButton("+ Add keyframe")
         self._add_kf_button.clicked.connect(lambda: self._add_kf_row())  # noqa: PLW0108 - prevents Qt passing checked bool as duration_expr positional
 
@@ -165,6 +214,7 @@ class PresetEditorDialog(QDialog):
 
         if existing is not None:
             self._populate_from(existing)
+        self.setMinimumWidth(max(self.minimumSizeHint().width(), 1) * 2)
 
     @staticmethod
     def _default_user_dir() -> Path:
@@ -173,8 +223,13 @@ class PresetEditorDialog(QDialog):
 
     def _build_layout(self) -> None:
         root = QVBoxLayout()
+        load_bar = QHBoxLayout()
+        load_bar.addWidget(self._load_button)
+        load_bar.addWidget(self._open_folder_button)
+        load_bar.addStretch(1)
+        root.addLayout(load_bar)
         form = QFormLayout()
-        form.addRow("Applies for", self._applies_combo)
+        form.addRow("Applies for", self._applies_list)
         form.addRow("Name", self._name_edit)
         form.addRow("Description", self._description_edit)
         root.addLayout(form)
@@ -197,18 +252,93 @@ class PresetEditorDialog(QDialog):
         root.addWidget(self._buttons)
         self.setLayout(root)
 
-    def _channels_for_current_property(self) -> tuple[str, ...]:
-        return _PROPERTY_CHANNELS.get(self._applies_combo.currentText(), ())
+    def _checked_property_ids(self) -> list[str]:
+        """Return the ids of every checked property, in the order the user checked them.
 
-    def _on_applies_changed(self, _text: str) -> None:
-        """Rebuild the keyframe columns when the user changes the ``applies_for`` type.
+        Order matters: the first-checked id becomes ``applies_for`` on save
+        so the user picks the "primary" property simply by checking it first.
+        The list also drives keyframe table column order so the primary
+        property's channels sit on the left where the user expects them.
+        """
+        return list(self._check_order)
 
-        No-op while :meth:`_populate_from` is seeding the dialog so the
-        initial populate -> rebuild -> populate cycle does not clobber
-        the expressions we just loaded.
+    def _primary_property_id(self) -> str:
+        """First checked property id -- serialised as the preset's ``applies_for``."""
+        return self._check_order[0] if self._check_order else ""
+
+    def _channels_for_selected_properties(self) -> tuple[str, ...]:
+        """Aggregate preset-editor channels across every checked property.
+
+        Follows the user's check order (primary first) and each property's
+        registered channel order. Duplicate names (unlikely but possible if
+        two properties share a channel label) are de-duplicated on first sight.
+        """
+        seen: set[str] = set()
+        ordered: list[str] = []
+        for prop_id in self._check_order:
+            for channel in _PROPERTY_CHANNELS.get(prop_id, ()):
+                if channel in seen:
+                    continue
+                seen.add(channel)
+                ordered.append(channel)
+        return tuple(ordered)
+
+    def _set_only_applies_for(self, property_id: str) -> None:
+        """Replace the current check set with a single property.
+
+        Used by :meth:`_populate_from` and the test suite to collapse the
+        multi-check back to the "edit one property" default so existing
+        callers don't need to know about the new multi-select model. Issues
+        a single rebuild afterwards when called from outside a populate
+        sequence (``_populate_from`` triggers its own rebuild).
+        """
+        prior = self._populating
+        self._populating = True
+        try:
+            for row in range(self._applies_list.count()):
+                item = self._applies_list.item(row)
+                desired = (
+                    Qt.CheckState.Checked
+                    if item.data(Qt.ItemDataRole.UserRole) == property_id
+                    else Qt.CheckState.Unchecked
+                )
+                if item.checkState() != desired:
+                    item.setCheckState(desired)
+            # Programmatic toggles are suppressed by _populating so the
+            # ``_check_order`` bookkeeping stays our responsibility here.
+            self._check_order = [property_id]
+        finally:
+            self._populating = prior
+        if not prior:
+            self._rebuild_kf_columns()
+
+    def _on_applies_item_changed(self, item: QListWidgetItem) -> None:
+        """Keep ``_check_order`` in sync and refresh the keyframe columns.
+
+        Enforces the "at least one property must stay checked" invariant by
+        reverting the last uncheck. No-op while :meth:`_populate_from` or
+        :meth:`_set_only_applies_for` drive the check states programmatically;
+        those flows maintain ``_check_order`` and run a single rebuild at
+        their tail.
         """
         if self._populating:
             return
+        property_id = item.data(Qt.ItemDataRole.UserRole)
+        if item.checkState() == Qt.CheckState.Checked:
+            if property_id not in self._check_order:
+                self._check_order.append(property_id)
+        else:
+            if property_id in self._check_order:
+                self._check_order.remove(property_id)
+            if not self._check_order:
+                # Snap the last uncheck back -- a preset must target >=1 property.
+                self._populating = True
+                try:
+                    item.setCheckState(Qt.CheckState.Checked)
+                finally:
+                    self._populating = False
+                self._check_order.append(property_id)
+                return
         self._rebuild_kf_columns()
 
     def _snapshot_kf_rows(self) -> list[dict[str, str]]:
@@ -230,16 +360,16 @@ class PresetEditorDialog(QDialog):
         return rows
 
     def _rebuild_kf_columns(self) -> None:
-        """Rebuild the keyframe table columns for the current applies_for.
+        """Rebuild the keyframe table columns for every checked property.
 
         a prior snapshot of per-channel expressions is carried across
-        the rebuild so switching ``applies_for`` back and forth does not
-        drop the user's authored expressions. Unknown channels (ones the
-        new applies_for doesn't expose) are preserved in
+        the rebuild so toggling which properties are checked does not
+        drop the user's authored expressions. Unknown channels (ones no
+        currently-checked property exposes) are preserved in
         ``self._passthrough_rows`` and written back on save so round-
         tripping an existing preset doesn't lose any data.
         """
-        channels = self._channels_for_current_property()
+        channels = self._channels_for_selected_properties()
         headers = ["duration", *channels, ""]
         prior_rows = self._snapshot_kf_rows()
         prior_passthrough = list(getattr(self, "_passthrough_rows", []))
@@ -331,7 +461,7 @@ class PresetEditorDialog(QDialog):
         row = self._kf_table.rowCount()
         self._kf_table.insertRow(row)
         self._kf_table.setItem(row, 0, QTableWidgetItem(duration_expr))
-        channels = self._channels_for_current_property()
+        channels = self._channels_for_selected_properties()
         for col, channel in enumerate(channels, start=1):
             value = (channel_exprs or {}).get(channel, "0")
             self._kf_table.setItem(row, col, QTableWidgetItem(value))
@@ -368,13 +498,30 @@ class PresetEditorDialog(QDialog):
 
     def _populate_from(self, preset: EffectPreset) -> None:
         # suppress rebuild side effects while filling the dialog --
-        # the setCurrentText call below would otherwise trigger
-        # ``_on_applies_changed`` -> ``_rebuild_kf_columns`` and clobber the
-        # just-cleared ``_passthrough_rows``.
+        # the check-state toggles below would otherwise trigger
+        # ``_on_applies_item_changed`` -> ``_rebuild_kf_columns`` and clobber
+        # the just-cleared ``_passthrough_rows``.
         self._populating = True
         try:
             if preset.applies_for in _APPLIES_FOR_CHOICES:
-                self._applies_combo.setCurrentText(preset.applies_for)
+                self._set_only_applies_for(preset.applies_for)
+                # Auto-check any additional properties whose channels are
+                # authored inside the preset (e.g. pan_sweep's brightness_raw)
+                # so those columns appear directly in the keyframe table
+                # instead of silently living in the passthrough map.
+                authored = {
+                    ch for entry in preset.kf_requests for ch in entry.channel_exprs
+                }
+                for row in range(self._applies_list.count()):
+                    item = self._applies_list.item(row)
+                    prop_id = item.data(Qt.ItemDataRole.UserRole)
+                    if prop_id == preset.applies_for:
+                        continue
+                    if authored & set(_PROPERTY_CHANNELS.get(prop_id, ())):
+                        if item.checkState() != Qt.CheckState.Checked:
+                            item.setCheckState(Qt.CheckState.Checked)
+                        if prop_id not in self._check_order:
+                            self._check_order.append(prop_id)
             self._name_edit.setText(preset.name)
             self._description_edit.setPlainText(preset.description)
             for hint in preset.hints:
@@ -395,7 +542,7 @@ class PresetEditorDialog(QDialog):
             self._rebuild_kf_columns()
             self._kf_table.setRowCount(0)
             self._passthrough_rows = []
-            channels = self._channels_for_current_property()
+            channels = self._channels_for_selected_properties()
             for entry in preset.kf_requests:
                 known = {k: v for k, v in entry.channel_exprs.items() if k in channels}
                 passthrough = {k: v for k, v in entry.channel_exprs.items() if k not in channels}
@@ -458,7 +605,7 @@ class PresetEditorDialog(QDialog):
 
     def _collect_kf_blob(self) -> list[dict]:
         out: list[dict] = []
-        channels = self._channels_for_current_property()
+        channels = self._channels_for_selected_properties()
         for row in range(self._kf_table.rowCount()):
             duration_item = self._kf_table.item(row, 0)
             duration = duration_item.text() if duration_item else ""
@@ -480,16 +627,33 @@ class PresetEditorDialog(QDialog):
         blob = {
             "name": name,
             "description": self._description_edit.toPlainText(),
-            "applies_for": self._applies_combo.currentText(),
+            "applies_for": self._primary_property_id(),
             "hints": self._collect_hints_blob(),
             "kf_requests": self._collect_kf_blob(),
         }
         errors = validate(blob)
         if not name:
             errors.insert(0, "Preset name must not be empty.")
+        if not self._checked_property_ids():
+            errors.insert(0, "At least one property must be checked under 'Applies for'.")
         if errors:
             self._show_validation_errors(errors)
             return
+        if name in builtin_preset_names():
+            # Non-blocking Yes/No prompt: :class:`YesNoDialog` only invokes
+            # ``_write_and_accept`` on Yes, so the dialog stays open on No and
+            # the user can rename.
+            self._prompt_shadow_builtin(name, lambda: self._write_and_accept(name, blob))
+            return
+        self._write_and_accept(name, blob)
+
+    def _write_and_accept(self, name: str, blob: dict) -> None:
+        """Commit ``blob`` to disk, build the result preset, and accept the dialog.
+
+        Split from :meth:`_save` so the built-in shadow confirmation can defer
+        the write until the user says Yes without the save flow blocking the
+        event loop on a modal prompt.
+        """
         try:
             self._user_dir.mkdir(parents=True, mode=_USER_STORAGE_DIRECTORY_MODE, exist_ok=True)
         except OSError as exc:
@@ -533,6 +697,69 @@ class PresetEditorDialog(QDialog):
         reload_preset_library()
         self.accept()
 
+    def _on_open_folder_clicked(self) -> None:
+        """Open the user preset folder in the system file manager.
+
+        Creates the folder if it does not exist yet so first-time users get
+        a real target to explore instead of an error.
+        """
+        try:
+            self._user_dir.mkdir(parents=True, mode=_USER_STORAGE_DIRECTORY_MODE, exist_ok=True)
+        except OSError as exc:
+            self._show_validation_errors([f"Could not create user directory: {exc}"])
+            return
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._user_dir))):
+            self._show_validation_errors(
+                [f"Could not open preset folder: {self._user_dir}"],
+            )
+
+    def _on_load_clicked(self) -> None:
+        """Open a picker to load an existing user preset or import a built-in."""
+        library = load_preset_library(user_dir=str(self._user_dir))
+        if not library:
+            self._show_validation_errors(["No presets available to load."])
+            return
+        presets = sorted(library.values(), key=lambda p: (p.is_builtin, p.name.lower()))
+        self._picker_dialog = _PresetPickerDialog(presets, parent=self)
+        if not self._picker_dialog.exec():
+            return
+        chosen = self._picker_dialog.selected_preset()
+        if chosen is None:
+            return
+        self._clear_all()
+        self._populate_from(chosen)
+
+    def _clear_all(self) -> None:
+        """Reset every editable widget so :meth:`_populate_from` starts clean."""
+        self._hints_table.setRowCount(0)
+        self._kf_table.setRowCount(0)
+        self._passthrough_rows = []
+        self._name_edit.setText("")
+        self._description_edit.setPlainText("")
+        self._original_source_path = None
+
+    def _prompt_shadow_builtin(self, name: str, on_yes: Callable[[], None]) -> None:
+        """Ask the user before saving under a name that shadows a built-in preset.
+
+        Saving under a built-in's name writes a user-dir JSON that shadows the
+        shipped built-in in the merged library (the built-in on disk is never
+        touched). That is usually not what the user wants if they just typed
+        a fresh name, so we gate the save on an explicit Yes. The dialog is
+        kept on ``self._shadow_dialog`` so Qt does not garbage-collect the
+        non-blocking :class:`YesNoDialog` before the user clicks.
+        """
+        self._shadow_dialog = YesNoDialog(
+            self,
+            "Overwrite built-in preset?",
+            f'A built-in preset named "{name}" already exists. '
+            "Saving under this name will shadow it in your library "
+            "(the shipped preset JSON itself is left untouched). "
+            "Do you want to continue?",
+            on_yes,
+            icon=QMessageBox.Icon.Warning,
+            default_accept=False,
+        )
+
     def _show_validation_errors(self, errors: list[str]) -> None:
         self._msgbox = QMessageBox(self)
         self._msgbox.setIcon(QMessageBox.Icon.Warning)
@@ -545,3 +772,91 @@ class PresetEditorDialog(QDialog):
     def result_preset(self) -> EffectPreset | None:
         """Return the authored preset, or None if the dialog was cancelled."""
         return self._result_preset
+
+
+class _PresetPickerDialog(QDialog):
+    """Modal picker listing user and built-in presets available for loading.
+
+    Built-in picks are offered as "imports" — :meth:`PresetEditorDialog._populate_from`
+    only records an ``_original_source_path`` for non-builtin presets, so saving
+    after importing a built-in always writes a fresh copy into the user dir.
+    """
+
+    def __init__(self, presets: list[EffectPreset], parent: QWidget | None = None) -> None:
+        """Build the picker with user presets grouped above built-ins."""
+        super().__init__(parent)
+        self.setWindowTitle("Load preset")
+        self._selected: EffectPreset | None = None
+
+        layout = QVBoxLayout()
+        layout.addWidget(QLabel("Select a preset to load:"))
+
+        self._list = QListWidget()
+        user_presets = [p for p in presets if not p.is_builtin]
+        builtin_presets = [p for p in presets if p.is_builtin]
+        if user_presets:
+            self._add_section_header("— User presets —")
+            for preset in user_presets:
+                self._add_preset_item(preset)
+        if builtin_presets:
+            self._add_section_header("— Built-in presets (imported as new user preset) —")
+            for preset in builtin_presets:
+                self._add_preset_item(preset)
+        self._list.itemDoubleClicked.connect(lambda _item: self._on_accept())
+        self._list.currentItemChanged.connect(self._on_selection_changed)
+        layout.addWidget(self._list)
+
+        self._details_label = QLabel("")
+        self._details_label.setWordWrap(True)
+        self._details_label.setMinimumHeight(40)
+        layout.addWidget(self._details_label)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
+        )
+        buttons.accepted.connect(self._on_accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        self.setLayout(layout)
+        self.resize(360, 400)
+
+    def _add_section_header(self, text: str) -> None:
+        header = QListWidgetItem(text)
+        header.setFlags(Qt.ItemFlag.NoItemFlags)
+        self._list.addItem(header)
+
+    def _add_preset_item(self, preset: EffectPreset) -> None:
+        item = QListWidgetItem(preset.name)
+        item.setData(Qt.ItemDataRole.UserRole, preset)
+        self._list.addItem(item)
+
+    def _on_selection_changed(
+        self, current: QListWidgetItem | None, _previous: QListWidgetItem | None,
+    ) -> None:
+        if current is None:
+            self._details_label.setText("")
+            return
+        preset = current.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(preset, EffectPreset):
+            self._details_label.setText("")
+            return
+        origin = "built-in" if preset.is_builtin else "user"
+        summary = f"applies for: {preset.applies_for} ({origin})"
+        if preset.description:
+            summary = f"{summary}\n{preset.description}"
+        self._details_label.setText(summary)
+
+    def _on_accept(self) -> None:
+        current = self._list.currentItem()
+        if current is None:
+            return
+        preset = current.data(Qt.ItemDataRole.UserRole)
+        if not isinstance(preset, EffectPreset):
+            return
+        self._selected = preset
+        self.accept()
+
+    def selected_preset(self) -> EffectPreset | None:
+        """Return the picked preset or ``None`` if the user cancelled."""
+        return self._selected

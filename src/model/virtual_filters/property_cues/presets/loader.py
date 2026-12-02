@@ -74,6 +74,16 @@ def load_preset_library(
     return library
 
 
+def builtin_preset_names(builtin_dir: str | None = None) -> set[str]:
+    """Return the ``name`` field of every valid preset shipped alongside the editor.
+
+    Used by the editor dialog to warn when a user is about to save a preset
+    under a name that would shadow a built-in. Does not touch the user dir.
+    """
+    builtin_path = Path(builtin_dir) if builtin_dir is not None else Path(resource_path("resources/cuepresets"))
+    return {preset.name for preset in _load_dir(builtin_path, is_builtin=True)}
+
+
 def _load_dir(directory: Path, *, is_builtin: bool) -> list[EffectPreset]:
     if not directory.is_dir():
         return []
