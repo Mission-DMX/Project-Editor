@@ -205,6 +205,65 @@ class PropertyPane(QWidget):
             self._tabs.setTabText(index, f"* {label}" if has_assignment else label)
         self._tabs.setVisible(True)
 
+    def active_property_id(self) -> str | None:
+        """Return the id of the currently selected property tab, or None when hidden."""
+        if not self._tabs.isVisible():
+            return None
+        current = self._tabs.currentIndex()
+        for pid, idx in self._tab_indices.items():
+            if idx == current:
+                return pid
+        return None
+
+    def cycle_tab(self, delta: int) -> None:
+        """Advance the selected tab by ``delta`` across enabled tabs only."""
+        ordered = sorted(self._tab_indices.items(), key=lambda item: item[1])
+        enabled_ids = [pid for pid, idx in ordered if self._tabs.isTabEnabled(idx)]
+        if not enabled_ids:
+            return
+        active = self.active_property_id()
+        if active is None or active not in enabled_ids:
+            next_id = enabled_ids[0]
+        else:
+            pos = enabled_ids.index(active)
+            next_id = enabled_ids[(pos + delta) % len(enabled_ids)]
+        self._tabs.setCurrentIndex(self._tab_indices[next_id])
+
+    def apply_active(self) -> None:
+        """Trigger Apply on the currently visible property editor (ENTER key)."""
+        pid = self.active_property_id()
+        if pid is None:
+            return
+        editor = self._editors.get(pid)
+        if editor is not None and hasattr(editor, "_on_apply"):
+            editor._on_apply()
+
+    def active_editor(self) -> QWidget | None:
+        """Return the currently active property editor widget (``None`` if hidden)."""
+        pid = self.active_property_id()
+        if pid is None:
+            return None
+        return self._editors.get(pid)
+
+    def current_selection(self) -> tuple[int, list[str]]:
+        """Return the currently-targeted (step_index, node_paths) for the active editor."""
+        return self._step_index, list(self._node_paths)
+
+    def ensure_manual_bucket(
+        self, property_id: str, node_path: str,
+    ) -> object | None:
+        """Resolve (or create) the ``PropertyAssignments`` bucket for XTouch write-back.
+
+        Used by the XTouch bridge: once the editor is in preview mode and
+        the operator moves a fader, the bridge needs a stable path to the
+        step's assignment dict for every selected fixture. Returns ``None``
+        when the (cue, step) selection is invalid.
+        """
+        editor = self._editors.get(property_id)
+        if editor is None or not hasattr(editor, "_ensure_bucket_for"):
+            return None
+        return editor._ensure_bucket_for(node_path)
+
     def _apply_capability_filter(
         self,
         fixtures: list[UsedFixture] | None = None,

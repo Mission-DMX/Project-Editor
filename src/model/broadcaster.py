@@ -111,6 +111,13 @@ class Broadcaster(QtCore.QObject, metaclass=QObjectSingletonMeta):
     desk_media_scrub_released: QtCore.Signal = QtCore.Signal()
     desk_f_key_pressed: QtCore.Signal = QtCore.Signal(int)
     desk_enter_pressed: QtCore.Signal = QtCore.Signal()
+    desk_latch_pressed: QtCore.Signal = QtCore.Signal()
+    desk_goto_pressed: QtCore.Signal = QtCore.Signal()
+    desk_goto_released: QtCore.Signal = QtCore.Signal()
+    desk_alt_pressed: QtCore.Signal = QtCore.Signal()
+    desk_alt_released: QtCore.Signal = QtCore.Signal()
+    desk_touch_pressed: QtCore.Signal = QtCore.Signal()
+    desk_arrow_pressed: QtCore.Signal = QtCore.Signal(str)
 
     handle_joystick_event: QtCore.Signal = QtCore.Signal(object, float, bool)
     joystick_selected_event: QtCore.Signal = QtCore.Signal(object)

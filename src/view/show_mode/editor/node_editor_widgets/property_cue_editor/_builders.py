@@ -166,5 +166,18 @@ def install_live_panes(editor: PropertyCueEditor) -> None:
     # L10: any assignment Apply mutates the model, so drop the vfilter's
     # cached compile before the next preview rebuild uses stale data.
     editor._property_pane.assignment_applied.connect(editor._invalidate_cache)
+    # Keep the XTouch bridge's fader layout + ENTER LED in lock-step with
+    # the selection state. The bridge no-ops when preview isn't active, so
+    # it is safe to wire these even outside preview mode.
+    if editor._xtouch_bridge is not None:
+        editor._step_tree.selection_changed.connect(
+            editor._xtouch_bridge.notify_selection_changed,
+        )
+        editor._property_pane._tabs.currentChanged.connect(
+            editor._xtouch_bridge.notify_property_tab_changed,
+        )
+        editor._property_pane.assignment_applied.connect(
+            editor._xtouch_bridge.notify_assignment_applied,
+        )
     editor._step_tree.set_current_cue(-1)
     editor._property_pane.set_current_cue(-1)

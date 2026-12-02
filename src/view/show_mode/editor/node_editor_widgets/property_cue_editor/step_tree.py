@@ -302,3 +302,63 @@ class StepFixtureTree(QTreeWidget):
         if cue_index != self._current_cue_index:
             self.set_current_cue(cue_index)
         self._reselect(step_index, "")
+
+    def move_step_cursor(self, delta: int) -> None:
+        """Advance the current step selection by ``delta`` (used by GOTO + arrows).
+
+        Collapses any fixture-child selection to the step row of the new
+        step index. Clamps to the valid [0, step_count - 1] range.
+        """
+        total = self.topLevelItemCount()
+        if total == 0:
+            return
+        current = self.current_step_index()
+        target = max(0, min(total - 1, max(current, 0) + delta))
+        self._reselect(target, "")
+
+    def move_fixture_cursor(self, delta: int) -> None:
+        """Move the fixture selection inside the current step by ``delta``.
+
+        When the current selection is a step row, delta=+1 picks the first
+        child (if any) and delta=-1 does nothing. When on a child row,
+        selection moves up/down between siblings and wraps back to the
+        step row at the top.
+        """
+        current = self.currentItem()
+        if current is None:
+            return
+        parent = current.parent()
+        if parent is None:
+            step_item = current
+            if delta > 0 and step_item.childCount() > 0:
+                self.setCurrentItem(step_item.child(0))
+            return
+        idx = parent.indexOfChild(current)
+        new_idx = idx + delta
+        if new_idx < 0:
+            self.setCurrentItem(parent)
+            return
+        if new_idx >= parent.childCount():
+            new_idx = parent.childCount() - 1
+        self.setCurrentItem(parent.child(new_idx))
+
+    def collapse_current_step(self) -> None:
+        """Collapse the subtree rooted at the current step row."""
+        step_item = self._current_step_item()
+        if step_item is None:
+            return
+        step_item.setExpanded(False)
+
+    def expand_current_step(self) -> None:
+        """Expand the subtree rooted at the current step row."""
+        step_item = self._current_step_item()
+        if step_item is None:
+            return
+        step_item.setExpanded(True)
+
+    def _current_step_item(self) -> QTreeWidgetItem | None:
+        current = self.currentItem()
+        if current is None:
+            return None
+        parent = current.parent()
+        return current if parent is None else parent

@@ -37,6 +37,7 @@ from view.show_mode.editor.node_editor_widgets.property_cue_editor._settings_pan
     refresh_settings_from_model,
 )
 from view.show_mode.editor.node_editor_widgets.property_cue_editor.preview_control import PreviewController
+from view.show_mode.editor.node_editor_widgets.property_cue_editor.xtouch_bridge import XTouchBridge
 
 if TYPE_CHECKING:
     from model import Filter
@@ -85,6 +86,12 @@ class PropertyCueEditor(PreviewEditWidget):
         self._preview_driven_selection = False
         if self._preview_controller is not None:
             self._preview_controller.cue_advanced.connect(self._on_preview_cue_advanced)
+        # The XTouch bridge owns the editor's hardware-side bank set + button
+        # LEDs while preview mode is active. Constructed here so we can wire
+        # it into ``_start_preview`` / ``_stop_preview`` / ``parent_closed``.
+        self._xtouch_bridge: XTouchBridge | None = (
+            XTouchBridge(self) if self._preview_controller is not None else None
+        )
         build_root_ui(self)
 
     @property
@@ -650,6 +657,11 @@ class PropertyCueEditor(PreviewEditWidget):
     @override
     def parent_closed(self, filter_node: FilterNode) -> None:
         self._stop_preview()
+        # Defensive: ``_stop_preview`` already stops the bridge when the
+        # preview was active, but ``parent_closed`` can fire after an
+        # abrupt tear-down -- call stop again so LEDs are definitely off.
+        if self._xtouch_bridge is not None:
+            self._xtouch_bridge.stop()
         # ``NodeEditorFilterConfigWidget.parent_closed`` (reached via super)
         # calls ``filter_node.update_node_after_settings_changed()``, which in
         # turn triggers :meth:`PropertyBasedCueFilter._rebuild_io` -- that's
@@ -687,11 +699,18 @@ class PropertyCueEditor(PreviewEditWidget):
         self._preview_push_current_selection()
         self._connect_xtouch_broadcaster()
         self._set_media_button_leds(preview_active=True, playing=False)
+        if self._xtouch_bridge is not None:
+            self._xtouch_bridge.start()
 
     def _stop_preview(self) -> None:
         if self._preview_controller is None:
             return
         was_active = self._preview_active
+        # Stop the hardware integration before the preview thread: LEDs go
+        # off + the bank set unlinks so the user sees the hardware return
+        # to its idle state during the (brief) stop sequence.
+        if was_active and self._xtouch_bridge is not None:
+            self._xtouch_bridge.stop()
         self._preview_controller.stop()
         self._preview_active = False
         if was_active:

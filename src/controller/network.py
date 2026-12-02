@@ -459,12 +459,32 @@ class NetworkManager(QtCore.QObject, metaclass=QObjectSingletonMeta):
                     self._broadcaster.desk_f_key_pressed.emit(
                         int(msg.button) - int(proto.Console_pb2.ButtonCode.BTN_F1_F1)
                     )
+                case proto.Console_pb2.ButtonCode.BTN_LATCH:
+                    self._broadcaster.desk_latch_pressed.emit()
+                case proto.Console_pb2.ButtonCode.BTN_READOFF_GOTO:
+                    self._broadcaster.desk_goto_pressed.emit()
+                case proto.Console_pb2.ButtonCode.BTN_ALT:
+                    self._broadcaster.desk_alt_pressed.emit()
+                case proto.Console_pb2.ButtonCode.BTN_TOUCH:
+                    self._broadcaster.desk_touch_pressed.emit()
+                case proto.Console_pb2.ButtonCode.BTN_UP_UP:
+                    self._broadcaster.desk_arrow_pressed.emit("up")
+                case proto.Console_pb2.ButtonCode.BTN_DOWN_DOWN:
+                    self._broadcaster.desk_arrow_pressed.emit("down")
+                case proto.Console_pb2.ButtonCode.BTN_LEFT_LEFT:
+                    self._broadcaster.desk_arrow_pressed.emit("left")
+                case proto.Console_pb2.ButtonCode.BTN_RIGHT_RIGHT:
+                    self._broadcaster.desk_arrow_pressed.emit("right")
                 case _:
                     pass
         else:
             match msg.button:
                 case proto.Console_pb2.ButtonCode.BTN_SCRUB_JOGWHEELMODESWITCH:
                     self._broadcaster.desk_media_scrub_released.emit()
+                case proto.Console_pb2.ButtonCode.BTN_READOFF_GOTO:
+                    self._broadcaster.desk_goto_released.emit()
+                case proto.Console_pb2.ButtonCode.BTN_ALT:
+                    self._broadcaster.desk_alt_released.emit()
                 case _:
                     pass
 
