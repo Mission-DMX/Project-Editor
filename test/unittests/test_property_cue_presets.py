@@ -489,5 +489,162 @@ class PresetSchemaTest(unittest.TestCase):
         self.assertTrue(any("applies_for" in message for message in errors))
 
 
+class PresetChannelTransitionTest(unittest.TestCase):
+    """Schema, loader, and evaluator handling of per-channel transition overrides."""
+
+    def test_schema_accepts_channel_transitions(self) -> None:
+        """Verify a valid ``channel_transitions`` map passes schema validation."""
+        blob = {
+            "name": "Pulse",
+            "applies_for": "dimmer",
+            "kf_requests": [
+                {
+                    "duration": "1.0",
+                    "channels": {"brightness": "255"},
+                    "channel_transitions": {"brightness": "sig"},
+                },
+            ],
+        }
+        self.assertEqual([], validate(blob))
+
+    def test_schema_rejects_unknown_transition(self) -> None:
+        """Verify the validator flags a transition code not in TransferFunction.values()."""
+        blob = {
+            "name": "Pulse",
+            "applies_for": "dimmer",
+            "kf_requests": [
+                {
+                    "duration": "1.0",
+                    "channels": {"brightness": "255"},
+                    "channel_transitions": {"brightness": "wiggle"},
+                },
+            ],
+        }
+        errors = validate(blob)
+        self.assertTrue(any("channel_transitions" in msg for msg in errors))
+
+    def test_loader_reads_channel_transitions(self) -> None:
+        """Verify the loader surfaces ``channel_transitions`` on PresetKeyFrameEntry."""
+        blob = {
+            "name": "Pulse",
+            "applies_for": "dimmer",
+            "hints": [],
+            "kf_requests": [
+                {
+                    "duration": "1.0",
+                    "channels": {"brightness": "255"},
+                    "channel_transitions": {"brightness": "e_i"},
+                },
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            builtin = Path(tmp) / "builtin"
+            builtin.mkdir()
+            (builtin / "pulse.json").write_text(json.dumps(blob), encoding="utf-8")
+            with tempfile.TemporaryDirectory() as empty_user:
+                library = load_preset_library(builtin_dir=str(builtin), user_dir=empty_user)
+        self.assertIn("Pulse", library)
+        entry = library["Pulse"].kf_requests[0]
+        self.assertEqual({"brightness": "e_i"}, dict(entry.channel_transitions))
+
+    def test_evaluator_honours_per_channel_transition(self) -> None:
+        """Verify ``evaluate_preset`` uses per-channel transitions over the default."""
+        from model.filter_data.transfer_function import TransferFunction
+
+        preset = EffectPreset(
+            name="Mixed",
+            description="",
+            applies_for="dimmer",
+            hints=(),
+            kf_requests=(
+                PresetKeyFrameEntry(
+                    duration_expr="1.0",
+                    channel_exprs={"brightness": "128", "white": "64"},
+                    channel_transitions={"brightness": "sig"},
+                ),
+            ),
+            source_path="",
+            is_builtin=False,
+        )
+        requests = evaluate_preset(
+            preset=preset,
+            hint_values={},
+            step_start_40hz=0,
+            step_duration_40hz=40,
+            per_child_delay_seconds=0.0,
+            default_transition=TransferFunction.EDGE,
+        )
+        self.assertEqual(TransferFunction.SIGMOIDAL, requests["brightness"][0].transition)
+        # No override on "white" so the default_transition argument wins.
+        self.assertEqual(TransferFunction.EDGE, requests["white"][0].transition)
+
+    def test_compiler_passes_assignment_transition_to_evaluator(self) -> None:
+        """Verify ``compiler._emit_requests`` converts the assignment transition and forwards it.
+
+        Tests the thin wire layer between ``PresetPropertyAssignment.transition``
+        (a string code like ``"sig"``) and ``evaluate_preset(default_transition=…)``.
+        """
+        from model.filter_data.transfer_function import TransferFunction
+        from model.virtual_filters.property_cues.compiler import _emit_requests
+        from model.virtual_filters.property_cues.model import PresetPropertyAssignment
+
+        library = {
+            "SigPreset": EffectPreset(
+                name="SigPreset",
+                description="",
+                applies_for="dimmer",
+                hints=(),
+                kf_requests=(
+                    PresetKeyFrameEntry(
+                        duration_expr="1.0",
+                        channel_exprs={"brightness": "100"},
+                    ),
+                ),
+                source_path="",
+                is_builtin=False,
+            ),
+        }
+        assignment = PresetPropertyAssignment(preset_id="SigPreset", transition="sig")
+        result = _emit_requests(
+            assignment=assignment,
+            property_id="dimmer",
+            step_start=0,
+            step_duration=40,
+            child_index=0,
+            library=library,
+            fixture_kwargs={},
+        )
+        self.assertIn("brightness", result)
+        self.assertEqual(TransferFunction.SIGMOIDAL, result["brightness"][0].transition)
+
+    def test_evaluator_missing_transition_uses_default(self) -> None:
+        """Verify absent channel_transitions fall back to the default_transition argument."""
+        from model.filter_data.transfer_function import TransferFunction
+
+        preset = EffectPreset(
+            name="Plain",
+            description="",
+            applies_for="dimmer",
+            hints=(),
+            kf_requests=(
+                PresetKeyFrameEntry(
+                    duration_expr="1.0",
+                    channel_exprs={"brightness": "128"},
+                ),
+            ),
+            source_path="",
+            is_builtin=False,
+        )
+        requests = evaluate_preset(
+            preset=preset,
+            hint_values={},
+            step_start_40hz=0,
+            step_duration_40hz=40,
+            per_child_delay_seconds=0.0,
+            default_transition=TransferFunction.EASE_OUT,
+        )
+        self.assertEqual(TransferFunction.EASE_OUT, requests["brightness"][0].transition)
+
+
 if __name__ == "__main__":
     unittest.main()

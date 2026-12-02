@@ -59,6 +59,7 @@ class PropertyCueModelRoundTripTest(unittest.TestCase):
                 amplitude=2.0,
                 introduction_delay_only=True,
             ),
+            transition="e_i",
         )
         assignments = PropertyAssignments(
             by_property={"dimmer": manual, "position": preset},
@@ -98,6 +99,7 @@ class PropertyCueModelRoundTripTest(unittest.TestCase):
         self.assertIsInstance(loaded_preset, PresetPropertyAssignment)
         self.assertEqual(preset.preset_id, loaded_preset.preset_id)
         self.assertEqual(preset.distribution, loaded_preset.distribution)
+        self.assertEqual(preset.transition, loaded_preset.transition)
         self.assertEqual(set(preset.hint_values.keys()), set(loaded_preset.hint_values.keys()))
         self.assertEqual(preset.hint_values["radius"], loaded_preset.hint_values["radius"])
         loaded_color = loaded_preset.hint_values["color"]
@@ -105,6 +107,16 @@ class PropertyCueModelRoundTripTest(unittest.TestCase):
         self.assertAlmostEqual(preset.hint_values["color"].hue, loaded_color.hue)
         self.assertAlmostEqual(preset.hint_values["color"].saturation, loaded_color.saturation)
         self.assertAlmostEqual(preset.hint_values["color"].intensity, loaded_color.intensity)
+
+    def test_legacy_preset_assignment_without_transition_defaults_lin(self) -> None:
+        """A pre-WP-transition scene JSON still loads with ``transition == 'lin'``."""
+        preset = PresetPropertyAssignment.from_json({
+            "mode": "preset",
+            "preset_id": "circle",
+            "hint_values": {},
+            "distribution": {"method": "constant"},
+        })
+        self.assertEqual("lin", preset.transition)
 
     def test_load_from_json_str_mutates_in_place(self) -> None:
         """Loading must keep the model's object identity so UI widgets stay bound."""

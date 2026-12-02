@@ -60,6 +60,9 @@ from model.virtual_filters.property_cues.presets import (
 )
 from model.virtual_filters.property_cues.presets.schema import validate
 from view.show_mode.editor.node_editor_widgets.cue_editor.yes_no_dialog import YesNoDialog
+from view.show_mode.editor.node_editor_widgets.property_cue_editor.editors._property_editor_base import (
+    TRANSITION_LABELS,
+)
 from view.utility_widgets.jogwheel_spinbox import JogwheelDoubleSpinBox, JogwheelSpinBox
 
 logger = getLogger(__name__)
@@ -78,6 +81,30 @@ _PROPERTY_CHANNELS: dict[str, tuple[str, ...]] = {
 
 _DEFAULT_USER_SUBDIR = "cuepresets"
 _USER_STORAGE_DIRECTORY_MODE = 0o770
+
+# Transition cells are rendered as sibling columns next to their channel
+# column; the suffix is appended to the channel header so snapshot / collect
+# can tell the two column kinds apart by header alone.
+_TRANSITION_HEADER_SUFFIX = " transition"
+_TRANSITION_INHERIT_LABEL = "(inherit)"
+
+
+def _build_transition_combo(current_code: str) -> QComboBox:
+    """Build the per-cell transition selector with "(inherit)" + 5 options.
+
+    "(inherit)" (userData ``""``) is the default: it writes no override to
+    the preset JSON so the compile-time ``default_transition`` (the step-
+    level Transition combo in the property editor) is used.
+    """
+    combo = QComboBox()
+    combo.addItem(_TRANSITION_INHERIT_LABEL, "")
+    for tf, label in TRANSITION_LABELS:
+        combo.addItem(label, tf.value)
+    if current_code:
+        idx = combo.findData(current_code)
+        if idx >= 0:
+            combo.setCurrentIndex(idx)
+    return combo
 
 # Allow only characters safe on all common filesystems for preset filenames.
 # Anything outside the allow-list is dropped during sanitisation.
@@ -341,38 +368,63 @@ class PresetEditorDialog(QDialog):
                 return
         self._rebuild_kf_columns()
 
-    def _snapshot_kf_rows(self) -> list[dict[str, str]]:
-        """Capture ``{header: cell_text}`` for every row in the keyframe table."""
+    def _snapshot_kf_rows(self) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+        """Capture expressions and transitions per row in the keyframe table.
+
+        Returns ``(exprs_per_row, transitions_per_row)`` where each list has
+        one entry per visible row. Expression cells are plain
+        :class:`QTableWidgetItem` text; transition cells are :class:`QComboBox`
+        widgets whose ``currentData()`` is the TransferFunction string code
+        (or ``""`` for the "(inherit)" sentinel, which we drop from the snapshot).
+        """
         headers = [
             self._kf_table.horizontalHeaderItem(c).text() if self._kf_table.horizontalHeaderItem(c) else ""
             for c in range(self._kf_table.columnCount())
         ]
-        rows: list[dict[str, str]] = []
+        exprs_per_row: list[dict[str, str]] = []
+        transitions_per_row: list[dict[str, str]] = []
         for r in range(self._kf_table.rowCount()):
-            snapshot: dict[str, str] = {}
+            row_exprs: dict[str, str] = {}
+            row_transitions: dict[str, str] = {}
             for c, header in enumerate(headers):
                 if not header or header == "duration":
                     continue
-                cell = self._kf_table.item(r, c)
-                if cell is not None:
-                    snapshot[header] = cell.text()
-            rows.append(snapshot)
-        return rows
+                if header.endswith(_TRANSITION_HEADER_SUFFIX):
+                    channel = header[: -len(_TRANSITION_HEADER_SUFFIX)]
+                    combo = self._kf_table.cellWidget(r, c)
+                    if isinstance(combo, QComboBox):
+                        code = combo.currentData()
+                        if isinstance(code, str) and code:
+                            row_transitions[channel] = code
+                else:
+                    cell = self._kf_table.item(r, c)
+                    if cell is not None:
+                        row_exprs[header] = cell.text()
+            exprs_per_row.append(row_exprs)
+            transitions_per_row.append(row_transitions)
+        return exprs_per_row, transitions_per_row
 
     def _rebuild_kf_columns(self) -> None:
         """Rebuild the keyframe table columns for every checked property.
 
-        a prior snapshot of per-channel expressions is carried across
-        the rebuild so toggling which properties are checked does not
-        drop the user's authored expressions. Unknown channels (ones no
-        currently-checked property exposes) are preserved in
-        ``self._passthrough_rows`` and written back on save so round-
-        tripping an existing preset doesn't lose any data.
+        a prior snapshot of per-channel expressions and transitions is
+        carried across the rebuild so toggling which properties are
+        checked does not drop the user's authored data. Unknown channels
+        (ones no currently-checked property exposes) are preserved in
+        ``self._passthrough_rows`` (expressions) and
+        ``self._passthrough_transitions`` (transition codes) and written
+        back on save so round-tripping an existing preset doesn't lose
+        any data.
         """
         channels = self._channels_for_selected_properties()
-        headers = ["duration", *channels, ""]
-        prior_rows = self._snapshot_kf_rows()
-        prior_passthrough = list(getattr(self, "_passthrough_rows", []))
+        headers: list[str] = ["duration"]
+        for ch in channels:
+            headers.append(ch)
+            headers.append(f"{ch}{_TRANSITION_HEADER_SUFFIX}")
+        headers.append("")
+        prior_exprs, prior_transitions = self._snapshot_kf_rows()
+        prior_passthrough_exprs = list(getattr(self, "_passthrough_rows", []))
+        prior_passthrough_transitions = list(getattr(self, "_passthrough_transitions", []))
         prior_durations = [
             self._kf_table.item(r, 0).text() if self._kf_table.item(r, 0) else ""
             for r in range(self._kf_table.rowCount())
@@ -381,24 +433,36 @@ class PresetEditorDialog(QDialog):
         self._kf_table.setColumnCount(len(headers))
         self._kf_table.setHorizontalHeaderLabels(headers)
         self._kf_table.setRowCount(0)
-        # Carry the unknown channels forward so they are written back on
-        # save; one entry per existing row. ``_passthrough_rows`` is keyed
-        # by row index.
+        # Carry the unknown-channel data forward so it's written back on
+        # save; both lists are keyed by row index.
         self._passthrough_rows: list[dict[str, str]] = []
+        self._passthrough_transitions: list[dict[str, str]] = []
         for i, duration in enumerate(prior_durations):
             # Combine the currently-displayed row with the previous
-            # passthrough map so expressions we already couldn't show get
-            # considered again under the new applies_for.
-            combined: dict[str, str] = {}
-            combined.update(prior_rows[i] if i < len(prior_rows) else {})
-            if i < len(prior_passthrough):
-                combined.update(prior_passthrough[i])
-            known_exprs = {k: v for k, v in combined.items() if k in channels}
-            passthrough = {k: v for k, v in combined.items() if k not in channels}
+            # passthrough map so expressions and transitions we already
+            # couldn't show get considered again under the new applies_for.
+            combined_exprs: dict[str, str] = {}
+            combined_exprs.update(prior_exprs[i] if i < len(prior_exprs) else {})
+            if i < len(prior_passthrough_exprs):
+                combined_exprs.update(prior_passthrough_exprs[i])
+            combined_transitions: dict[str, str] = {}
+            combined_transitions.update(
+                prior_transitions[i] if i < len(prior_transitions) else {},
+            )
+            if i < len(prior_passthrough_transitions):
+                combined_transitions.update(prior_passthrough_transitions[i])
+            known_exprs = {k: v for k, v in combined_exprs.items() if k in channels}
+            passthrough_exprs = {k: v for k, v in combined_exprs.items() if k not in channels}
+            known_transitions = {k: v for k, v in combined_transitions.items() if k in channels}
+            passthrough_transitions = {
+                k: v for k, v in combined_transitions.items() if k not in channels
+            }
             self._add_kf_row(
                 duration_expr=duration,
                 channel_exprs=known_exprs,
-                passthrough=passthrough,
+                channel_transitions=known_transitions,
+                passthrough=passthrough_exprs,
+                passthrough_transitions=passthrough_transitions,
             )
 
     def _add_hint_row(self, hint_id: str = "", hint_type: str = "float",
@@ -456,29 +520,45 @@ class PresetEditorDialog(QDialog):
     def _add_kf_row(
         self, duration_expr: str = "1.0",
         channel_exprs: dict[str, str] | None = None,
+        channel_transitions: dict[str, str] | None = None,
         passthrough: dict[str, str] | None = None,
+        passthrough_transitions: dict[str, str] | None = None,
     ) -> None:
         row = self._kf_table.rowCount()
         self._kf_table.insertRow(row)
         self._kf_table.setItem(row, 0, QTableWidgetItem(duration_expr))
         channels = self._channels_for_selected_properties()
-        for col, channel in enumerate(channels, start=1):
+        # columns layout per row: duration, (ch_expr, ch_transition)*, remove
+        for idx, channel in enumerate(channels):
+            expr_col = 2 * idx + 1
+            trans_col = 2 * idx + 2
             value = (channel_exprs or {}).get(channel, "0")
-            self._kf_table.setItem(row, col, QTableWidgetItem(value))
+            self._kf_table.setItem(row, expr_col, QTableWidgetItem(value))
+            combo = _build_transition_combo((channel_transitions or {}).get(channel, ""))
+            self._kf_table.setCellWidget(row, trans_col, combo)
         remove_btn = QPushButton("x")
         remove_btn.clicked.connect(lambda _checked=False, b=remove_btn: self._remove_row(b))
-        self._kf_table.setCellWidget(row, len(channels) + 1, remove_btn)
-        # keep ``_passthrough_rows`` in step with the kf_table so
-        # unknown-channel expressions (ones the dialog's columns don't show
-        # but the loaded preset carried) round-trip through save.
+        self._kf_table.setCellWidget(row, len(channels) * 2 + 1, remove_btn)
+        # keep both passthrough lists in step with the kf_table so unknown
+        # expressions AND unknown transition overrides (ones the dialog's
+        # columns don't show but the loaded preset carried) round-trip
+        # through save.
         if not hasattr(self, "_passthrough_rows"):
             self._passthrough_rows = []
+        if not hasattr(self, "_passthrough_transitions"):
+            self._passthrough_transitions = []
         while len(self._passthrough_rows) < row:
             self._passthrough_rows.append({})
+        while len(self._passthrough_transitions) < row:
+            self._passthrough_transitions.append({})
         if len(self._passthrough_rows) == row:
             self._passthrough_rows.append(dict(passthrough or {}))
         else:
             self._passthrough_rows[row] = dict(passthrough or {})
+        if len(self._passthrough_transitions) == row:
+            self._passthrough_transitions.append(dict(passthrough_transitions or {}))
+        else:
+            self._passthrough_transitions[row] = dict(passthrough_transitions or {})
 
     def _remove_row(self, button: QPushButton) -> None:
         table = self._kf_table
@@ -487,6 +567,11 @@ class PresetEditorDialog(QDialog):
                 table.removeRow(row)
                 if hasattr(self, "_passthrough_rows") and row < len(self._passthrough_rows):
                     del self._passthrough_rows[row]
+                if (
+                    hasattr(self, "_passthrough_transitions")
+                    and row < len(self._passthrough_transitions)
+                ):
+                    del self._passthrough_transitions[row]
                 return
 
     @staticmethod
@@ -542,14 +627,25 @@ class PresetEditorDialog(QDialog):
             self._rebuild_kf_columns()
             self._kf_table.setRowCount(0)
             self._passthrough_rows = []
+            self._passthrough_transitions = []
             channels = self._channels_for_selected_properties()
             for entry in preset.kf_requests:
-                known = {k: v for k, v in entry.channel_exprs.items() if k in channels}
-                passthrough = {k: v for k, v in entry.channel_exprs.items() if k not in channels}
+                known_exprs = {k: v for k, v in entry.channel_exprs.items() if k in channels}
+                passthrough_exprs = {
+                    k: v for k, v in entry.channel_exprs.items() if k not in channels
+                }
+                known_transitions = {
+                    k: v for k, v in entry.channel_transitions.items() if k in channels
+                }
+                passthrough_transitions = {
+                    k: v for k, v in entry.channel_transitions.items() if k not in channels
+                }
                 self._add_kf_row(
                     duration_expr=entry.duration_expr,
-                    channel_exprs=known,
-                    passthrough=passthrough,
+                    channel_exprs=known_exprs,
+                    channel_transitions=known_transitions,
+                    passthrough=passthrough_exprs,
+                    passthrough_transitions=passthrough_transitions,
                 )
         finally:
             self._populating = False
@@ -610,16 +706,35 @@ class PresetEditorDialog(QDialog):
             duration_item = self._kf_table.item(row, 0)
             duration = duration_item.text() if duration_item else ""
             channel_exprs: dict[str, str] = {}
-            for col, channel in enumerate(channels, start=1):
-                cell = self._kf_table.item(row, col)
+            channel_transitions: dict[str, str] = {}
+            for idx, channel in enumerate(channels):
+                expr_col = 2 * idx + 1
+                trans_col = 2 * idx + 2
+                cell = self._kf_table.item(row, expr_col)
                 channel_exprs[channel] = cell.text() if cell else ""
+                combo = self._kf_table.cellWidget(row, trans_col)
+                if isinstance(combo, QComboBox):
+                    code = combo.currentData()
+                    if isinstance(code, str) and code:
+                        channel_transitions[channel] = code
             # merge any passthrough (unknown-column) channels we
             # captured in :meth:`_populate_from` or during an applies_for
             # swap so they survive the round-trip to disk.
             if hasattr(self, "_passthrough_rows") and row < len(self._passthrough_rows):
                 for key, expr in self._passthrough_rows[row].items():
                     channel_exprs.setdefault(key, expr)
-            out.append({"duration": duration, "channels": channel_exprs})
+            if (
+                hasattr(self, "_passthrough_transitions")
+                and row < len(self._passthrough_transitions)
+            ):
+                for key, code in self._passthrough_transitions[row].items():
+                    channel_transitions.setdefault(key, code)
+            entry: dict = {"duration": duration, "channels": channel_exprs}
+            # Omit the key when no overrides were authored so built-in-shaped
+            # presets round-trip through save without gaining an empty object.
+            if channel_transitions:
+                entry["channel_transitions"] = channel_transitions
+            out.append(entry)
         return out
 
     def _save(self) -> None:
@@ -685,8 +800,11 @@ class PresetEditorDialog(QDialog):
                 )
         hints = tuple(PresetHintSpec(id=h["id"], type=PresetHintType(h["type"]), default=h["default"],
                                      minimum=h.get("min"), maximum=h.get("max")) for h in blob["hints"])
-        kf = tuple(PresetKeyFrameEntry(duration_expr=e["duration"], channel_exprs=dict(e["channels"]))
-                   for e in blob["kf_requests"])
+        kf = tuple(PresetKeyFrameEntry(
+            duration_expr=e["duration"],
+            channel_exprs=dict(e["channels"]),
+            channel_transitions=dict(e.get("channel_transitions") or {}),
+        ) for e in blob["kf_requests"])
         self._result_preset = EffectPreset(
             name=name, description=blob["description"], applies_for=blob["applies_for"],
             hints=hints, kf_requests=kf, source_path=str(target_path), is_builtin=False,
@@ -734,6 +852,7 @@ class PresetEditorDialog(QDialog):
         self._hints_table.setRowCount(0)
         self._kf_table.setRowCount(0)
         self._passthrough_rows = []
+        self._passthrough_transitions = []
         self._name_edit.setText("")
         self._description_edit.setPlainText("")
         self._original_source_path = None

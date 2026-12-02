@@ -7,6 +7,7 @@ from logging import getLogger
 from pathlib import Path
 
 from controller.file.user_data_storage import _USER_STORAGE_PATH
+from model.filter_data.transfer_function import TransferFunction
 from model.virtual_filters.property_cues.presets.model import (
     EffectPreset,
     PresetHintSpec,
@@ -15,6 +16,8 @@ from model.virtual_filters.property_cues.presets.model import (
 )
 from model.virtual_filters.property_cues.presets.schema import validate
 from utility import resource_path
+
+_ALLOWED_TRANSITIONS = set(TransferFunction.values())
 
 logger = getLogger(__name__)
 
@@ -152,4 +155,21 @@ def _build_hint(blob: dict) -> PresetHintSpec:
 def _build_entry(blob: dict) -> PresetKeyFrameEntry:
     channels_blob = blob.get("channels") or {}
     channel_exprs = {str(name): str(expr) for name, expr in channels_blob.items()}
-    return PresetKeyFrameEntry(duration_expr=str(blob["duration"]), channel_exprs=channel_exprs)
+    transitions_blob = blob.get("channel_transitions") or {}
+    channel_transitions: dict[str, str] = {}
+    for name, code in transitions_blob.items():
+        coerced = str(code)
+        # schema validation already ran, but defend the cached library
+        # against a malformed value that would otherwise crash the evaluator.
+        if coerced in _ALLOWED_TRANSITIONS:
+            channel_transitions[str(name)] = coerced
+        else:
+            logger.warning(
+                "Dropping unknown transition %r for channel %r in keyframe entry",
+                code, name,
+            )
+    return PresetKeyFrameEntry(
+        duration_expr=str(blob["duration"]),
+        channel_exprs=channel_exprs,
+        channel_transitions=channel_transitions,
+    )

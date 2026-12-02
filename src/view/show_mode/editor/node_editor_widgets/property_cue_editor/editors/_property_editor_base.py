@@ -25,7 +25,7 @@ from model.virtual_filters.property_cues.model.property_step import (
 from ._common import DistributionControls, ModeToggle
 from ._preset_panel import PresetPanel
 
-_TRANSITION_LABELS: tuple[tuple[TransferFunction, str], ...] = (
+TRANSITION_LABELS: tuple[tuple[TransferFunction, str], ...] = (
     (TransferFunction.LINEAR, "Linear"),
     (TransferFunction.EDGE, "Edge (step)"),
     (TransferFunction.SIGMOIDAL, "Sigmoidal"),
@@ -87,7 +87,7 @@ class PropertyEditorBase(QWidget):
         transition_row = QHBoxLayout()
         transition_row.addWidget(QLabel("Transition"))
         self._transition_combo = QComboBox()
-        for tf, label in _TRANSITION_LABELS:
+        for tf, label in TRANSITION_LABELS:
             self._transition_combo.addItem(label, tf.value)
         self._transition_combo.setCurrentIndex(0)  # default linear
         transition_row.addWidget(self._transition_combo)
@@ -148,9 +148,10 @@ class PropertyEditorBase(QWidget):
             self._stack.setCurrentIndex(1)
             self._preset_panel.set_selected_preset(assignment.preset_id, assignment.hint_values)
             self._distribution.set_distribution(assignment.distribution)
-            # Preset-based assignments embed per-keyframe transitions in the
-            # preset definition itself; default the picker to Linear.
-            self._set_transition_combo(TransferFunction.LINEAR.value)
+            # The step-level transition serves as the ``default_transition``
+            # the compiler hands the preset evaluator; per-channel overrides
+            # authored in the preset JSON win over it.
+            self._set_transition_combo(assignment.transition)
         elif isinstance(assignment, ManualPropertyAssignment):
             self._mode.set_manual(True)
             self._stack.setCurrentIndex(0)
@@ -234,6 +235,7 @@ class PropertyEditorBase(QWidget):
             preset_id=preset_name,
             hint_values=self._preset_panel.hint_values(),
             distribution=distribution,
+            transition=self._current_transition_value(),
         )
 
     def _on_apply(self) -> None:

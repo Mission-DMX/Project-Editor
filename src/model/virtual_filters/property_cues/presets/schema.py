@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from model.filter_data.transfer_function import TransferFunction
+
 _ALLOWED_HINT_TYPES = {"float", "int", "color"}
+_ALLOWED_TRANSITIONS = set(TransferFunction.values())
 
 
 def validate(blob: dict) -> list[str]:
@@ -87,4 +90,17 @@ def _validate_kf_entry(entry: object, index: int) -> list[str]:
                     errors.append(f"{prefix}.channels keys must be strings.")
                 if not isinstance(expr, str):
                     errors.append(f"{prefix}.channels.{channel_name} must be a string expression.")
+    if "channel_transitions" in entry:
+        transitions = entry["channel_transitions"]
+        if not isinstance(transitions, dict):
+            errors.append(f"{prefix}.channel_transitions must be an object.")
+        else:
+            for channel_name, code in transitions.items():
+                if not isinstance(channel_name, str):
+                    errors.append(f"{prefix}.channel_transitions keys must be strings.")
+                if not isinstance(code, str) or code not in _ALLOWED_TRANSITIONS:
+                    errors.append(
+                        f"{prefix}.channel_transitions.{channel_name} must be one of"
+                        f" {sorted(_ALLOWED_TRANSITIONS)}.",
+                    )
     return errors

@@ -101,10 +101,22 @@ def evaluate_preset(
         timestep = raw_timestep + step_start_40hz
         for channel_name, expression in entry.channel_exprs.items():
             value = _render_channel_value(env, expression, merged_hints)
+            transition_code = entry.channel_transitions.get(channel_name)
+            if transition_code:
+                try:
+                    transition = TransferFunction(transition_code)
+                except ValueError:
+                    logger.warning(
+                        "Preset %r: unknown transition %r on channel %r; using default",
+                        preset.name, transition_code, channel_name,
+                    )
+                    transition = default_transition
+            else:
+                transition = default_transition
             request = KeyframeRequest(
                 timestep_40hz=timestep,
                 requested_value=value,
-                transition=default_transition,
+                transition=transition,
             )
             results.setdefault(channel_name, []).append(request)
         duration_seconds = _render_duration(env, entry.duration_expr, merged_hints)

@@ -199,7 +199,14 @@ def _emit_requests(
         preset = lib.get(assignment.preset_id)
         if preset is None:
             raise ValueError(f"Unknown preset id: {assignment.preset_id!r}")
-        return evaluate_preset(preset, assignment.hint_values, step_start, step_duration, delay)
+        try:
+            default_transition = TransferFunction(assignment.transition)
+        except ValueError:
+            default_transition = TransferFunction.LINEAR
+        return evaluate_preset(
+            preset, assignment.hint_values, step_start, step_duration, delay,
+            default_transition=default_transition,
+        )
     raise ValueError(f"Unknown assignment type: {type(assignment).__name__}")
 
 

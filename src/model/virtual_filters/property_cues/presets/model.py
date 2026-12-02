@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 
 
@@ -36,10 +36,14 @@ class PresetKeyFrameEntry:
     ``duration_expr`` is a jinja expression that renders to a float number of
     seconds. ``channel_exprs`` maps channel names to jinja expressions whose
     rendered output is either a numeric string or an ``"h,s,i"`` color string.
+    ``channel_transitions`` optionally overrides the step-level default
+    transfer function per channel; missing keys inherit the evaluator's
+    ``default_transition`` argument.
     """
 
     duration_expr: str
     channel_exprs: dict[str, str]
+    channel_transitions: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(slots=True, frozen=True)

@@ -605,6 +605,82 @@ class PresetEditorDialogTests(unittest.TestCase):
         self.assertEqual("120.0,1.0,1.0", reloaded.hints[0].default)
 
 
+@unittest.skipUnless(_HAS_PYSIDE, "PresetEditorDialog requires PySide6")
+class PresetEditorDialogTransitionTest(unittest.TestCase):
+    """Verify per-channel transitions round-trip through the preset editor dialog."""
+
+    def _tmpdir(self) -> Path:
+        tmp = tempfile.mkdtemp(prefix="preset_transition_test_")
+        self.addCleanup(lambda: _rmtree(Path(tmp)))
+        return Path(tmp)
+
+    def test_round_trip_with_transition(self) -> None:
+        """Pick a non-linear transition on one channel, save, reload, assert it stuck."""
+        from PySide6.QtWidgets import QComboBox
+
+        from model.virtual_filters.property_cues.presets import load_preset_library
+        from view.show_mode.editor.node_editor_widgets.property_cue_editor.preset_editor.dialog import (
+            PresetEditorDialog,
+        )
+
+        user_dir = self._tmpdir()
+        dialog = PresetEditorDialog(user_dir=user_dir)
+        dialog._set_only_applies_for("dimmer")
+        dialog._name_edit.setText("TransTest")
+        dialog._add_kf_row(duration_expr="1.0")
+
+        # Flip the "brightness" column's transition combo to Sigmoidal. Column
+        # layout per row is: duration, (expr, transition)*, remove_button.
+        channels = dialog._channels_for_selected_properties()
+        self.assertIn("brightness_raw", channels)
+        channel_idx = channels.index("brightness_raw")
+        transition_col = 2 * channel_idx + 2
+        combo = dialog._kf_table.cellWidget(0, transition_col)
+        self.assertIsInstance(combo, QComboBox)
+        sig_idx = combo.findData("sig")
+        self.assertGreaterEqual(sig_idx, 0, "Sigmoidal must be in the transition combo")
+        combo.setCurrentIndex(sig_idx)
+
+        dialog._save()
+
+        empty_builtin = self._tmpdir()
+        library = load_preset_library(builtin_dir=str(empty_builtin), user_dir=str(user_dir))
+        self.assertIn("TransTest", library)
+        reloaded = library["TransTest"]
+        self.assertEqual(1, len(reloaded.kf_requests))
+        self.assertEqual(
+            {"brightness_raw": "sig"},
+            dict(reloaded.kf_requests[0].channel_transitions),
+        )
+
+    def test_default_save_has_no_channel_transitions_key(self) -> None:
+        """A row left on "(inherit)" must not emit a channel_transitions key.
+
+        Keeps the saved JSON identical in shape to pre-feature presets so
+        round-tripping a built-in-shaped preset doesn't bloat the file.
+        """
+        from view.show_mode.editor.node_editor_widgets.property_cue_editor.preset_editor.dialog import (
+            PresetEditorDialog,
+        )
+
+        user_dir = self._tmpdir()
+        dialog = PresetEditorDialog(user_dir=user_dir)
+        dialog._set_only_applies_for("dimmer")
+        dialog._name_edit.setText("NoOverride")
+        dialog._add_kf_row(duration_expr="1.0")
+
+        dialog._save()
+
+        saved_path = user_dir / "NoOverride.json"
+        import json
+        blob = json.loads(saved_path.read_text(encoding="utf-8"))
+        for entry in blob["kf_requests"]:
+            self.assertNotIn(
+                "channel_transitions", entry,
+                "An all-inherit row must not persist an empty channel_transitions map",
+            )
+
+
 def _rmtree(path: Path) -> None:
     import shutil
     try:

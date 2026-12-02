@@ -85,11 +85,18 @@ class ManualPropertyAssignment:
 
 @dataclass(slots=True)
 class PresetPropertyAssignment:
-    """Reference to a named preset plus optional hint values and a distribution."""
+    """Reference to a named preset plus optional hint values and a distribution.
+
+    ``transition`` is the step-level default transfer function the compiler
+    hands the preset evaluator as ``default_transition``. Per-channel
+    overrides declared inside the preset JSON win over it; channels without
+    an override inherit this value.
+    """
 
     preset_id: str
     hint_values: dict[str, Any] = field(default_factory=dict)
     distribution: Distribution = field(default_factory=Distribution)
+    transition: str = "lin"
 
     def to_json(self) -> dict:
         """Serialize this preset assignment to a JSON-compatible dict."""
@@ -98,6 +105,7 @@ class PresetPropertyAssignment:
             "preset_id": self.preset_id,
             "hint_values": {k: _value_to_json(v) for k, v in self.hint_values.items()},
             "distribution": _distribution_to_json(self.distribution),
+            "transition": self.transition,
         }
 
     @classmethod
@@ -109,6 +117,7 @@ class PresetPropertyAssignment:
             preset_id=blob["preset_id"],
             hint_values=hint_values,
             distribution=_distribution_from_json(blob.get("distribution", {})),
+            transition=blob.get("transition", "lin"),
         )
 
 
