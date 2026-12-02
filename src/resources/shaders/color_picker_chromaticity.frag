@@ -17,6 +17,9 @@ uniform float uY;
 uniform vec2  uCursorXY;
 uniform float uPixelPerXYUnit;
 uniform vec3  uBackground;
+// When 0, skip the crosshair overlay.  The two-pass FBO path leaves the
+// cursor to the overlay shader; the single-pass fallback keeps it on.
+uniform int   uDrawCursor;
 
 uniform int   uLocusCount;
 uniform vec2  uLocus[MAX_LOCUS];
@@ -148,16 +151,18 @@ void main() {
 
     // Overlay: crosshair at uCursorXY.  Draw a short cross with black outline
     // and white inner so it is readable on any underlying color.
-    vec2 dcursor = (xy - uCursorXY) * uPixelPerXYUnit;
-    float arm = 10.0;
-    float thick_outer = 3.0;
-    float thick_inner = 1.0;
-    bool on_arm = (abs(dcursor.x) <= arm && abs(dcursor.y) <= thick_outer) ||
-                  (abs(dcursor.y) <= arm && abs(dcursor.x) <= thick_outer);
-    bool on_inner = (abs(dcursor.x) <= arm - 1.0 && abs(dcursor.y) <= thick_inner) ||
-                    (abs(dcursor.y) <= arm - 1.0 && abs(dcursor.x) <= thick_inner);
-    if (on_arm) {
-        srgb = on_inner ? vec3(1.0) : vec3(0.0);
+    if (uDrawCursor != 0) {
+        vec2 dcursor = (xy - uCursorXY) * uPixelPerXYUnit;
+        float arm = 10.0;
+        float thick_outer = 3.0;
+        float thick_inner = 1.0;
+        bool on_arm = (abs(dcursor.x) <= arm && abs(dcursor.y) <= thick_outer) ||
+                      (abs(dcursor.y) <= arm && abs(dcursor.x) <= thick_outer);
+        bool on_inner = (abs(dcursor.x) <= arm - 1.0 && abs(dcursor.y) <= thick_inner) ||
+                        (abs(dcursor.y) <= arm - 1.0 && abs(dcursor.x) <= thick_inner);
+        if (on_arm) {
+            srgb = on_inner ? vec3(1.0) : vec3(0.0);
+        }
     }
 
     outColor = vec4(srgb, 1.0);
