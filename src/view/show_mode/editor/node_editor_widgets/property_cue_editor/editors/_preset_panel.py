@@ -136,6 +136,10 @@ class PresetPanel(QGroupBox):
             lo = hint.minimum if hint.minimum is not None else -1_000_000.0
             hi = hint.maximum if hint.maximum is not None else 1_000_000.0
             w.setRange(lo, hi)
+            if hint.minimum is not None and hint.maximum is not None:
+                rng = float(hint.maximum) - float(hint.minimum)
+                if 0.0 < rng <= 10.0:
+                    w.setSingleStep(rng / 100.0)
             try:
                 w.setValue(float(hint.default))
             except (TypeError, ValueError):
