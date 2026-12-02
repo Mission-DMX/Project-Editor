@@ -172,9 +172,7 @@ class PresetPanel(QGroupBox):
             widget = self._hint_widgets.get(hint.id)
             if widget is None:
                 continue
-            if isinstance(widget, (JogwheelDoubleSpinBox, JogwheelSpinBox)):
-                out[hint.id] = widget.value()
-            elif isinstance(widget, _ColorHintWidget):
+            if isinstance(widget, (JogwheelDoubleSpinBox, JogwheelSpinBox, _ColorHintWidget)):
                 out[hint.id] = widget.value()
             elif isinstance(widget, QLineEdit):
                 out[hint.id] = widget.text()
