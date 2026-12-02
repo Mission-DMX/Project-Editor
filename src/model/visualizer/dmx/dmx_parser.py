@@ -294,8 +294,14 @@ class DmxParser(QtCore.QObject):
         if any_updated:
             self.fixtures_updated.emit()
 
-    def _apply_movement(self, obj: MovingHead, raw: list[int], cfg: dict[str, Any]) -> None:
-        """Map pan/tilt/dimmer channels to the fixture's 2-DOF properties."""
+    def _apply_movement(self, obj: MovingHead | ParCan, raw: list[int], cfg: dict[str, Any]) -> None:
+        """Map pan/tilt/dimmer channels to the fixture's 2-DOF properties.
+
+        Both :class:`MovingHead` and :class:`ParCan` reach this helper via the
+        ``isinstance(obj, (MovingHead, ParCan))`` branch in :meth:`_on_dmx`;
+        ParCans carry only a dimmer mapping and the pan/tilt updates are no-ops
+        when ``pan_coarse`` / ``tilt_coarse`` are ``-1``.
+        """
         start = cfg.get("start_channel", 0)
         channel_mapping = cfg.get("mapping", {})
 
@@ -324,7 +330,7 @@ class DmxParser(QtCore.QObject):
             obj.dimmer = dim / 255.0
             obj.update_beam_state()
 
-    def _apply_color(self, obj: MovingHead, raw: list[int], cfg: dict[str, Any]) -> None:
+    def _apply_color(self, obj: MovingHead | ParCan, raw: list[int], cfg: dict[str, Any]) -> None:
         """Mix every mapped colour channel into ``obj.beam_color``.
 
         Each role's DMX value scales its base RGB colour from
@@ -332,6 +338,11 @@ class DmxParser(QtCore.QObject):
         and the results are summed and clamped, so a fixture like the Stairville
         CX60 Hex — which carries dedicated amber and UV LEDs on top of RGBW —
         produces the correct blended colour when those channels are driven.
+
+        Accepts both :class:`MovingHead` and :class:`ParCan` because the DMX
+        colour pipeline is identical for the two fixture classes — only the
+        downstream ``update_beam_state`` / ``lense_colors`` implementations
+        differ, and both are duck-typed here.
         """
         start = cfg.get("start_channel", 0)
         m = cfg.get("mapping", {})

@@ -678,6 +678,13 @@ def _parse_patching(board_configuration: BoardConfiguration, location_element: E
     fixtures_path = "/var/cache/missionDMX/fixtures"  # TODO config file
 
     for child in location_element:
+        raw_fixture_id = child.attrib.get("id")
+        fixture_uuid: UUID | None = None
+        if raw_fixture_id:
+            try:
+                fixture_uuid = UUID(raw_fixture_id)
+            except ValueError:
+                logger.warning("Fixture entry has malformed id %r; generating a fresh UUID.", raw_fixture_id)
         try:
             make_used_fixture(
                 board_configuration,
@@ -685,7 +692,7 @@ def _parse_patching(board_configuration: BoardConfiguration, location_element: E
                 int(child.attrib["mode"]),
                 universe_id,
                 int(child.attrib["start"]),
-                UUID(child.attrib.get("id")) if child.attrib.get("id") else None,
+                fixture_uuid,
                 child.attrib.get("color"),
             )
         except FixtureDefNotFoundError as e:
