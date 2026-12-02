@@ -3,6 +3,7 @@ import json
 import os
 import xml.etree.ElementTree as ET
 from logging import getLogger
+from uuid import UUID
 
 import xmlschema
 from defusedxml.ElementTree import parse
@@ -677,6 +678,13 @@ def _parse_patching(board_configuration: BoardConfiguration, location_element: E
     fixtures_path = "/var/cache/missionDMX/fixtures"  # TODO config file
 
     for child in location_element:
+        raw_fixture_id = child.attrib.get("id")
+        fixture_uuid: UUID | None = None
+        if raw_fixture_id:
+            try:
+                fixture_uuid = UUID(raw_fixture_id)
+            except ValueError:
+                logger.warning("Fixture entry has malformed id %r; generating a fresh UUID.", raw_fixture_id)
         try:
             make_used_fixture(
                 board_configuration,
@@ -684,6 +692,8 @@ def _parse_patching(board_configuration: BoardConfiguration, location_element: E
                 int(child.attrib["mode"]),
                 universe_id,
                 int(child.attrib["start"]),
+                fixture_uuid,
+                child.attrib.get("color"),
             )
         except FixtureDefNotFoundError as e:
             # Calling Dialog exec is not an issue here as we're in the process of loading the show file anyway
