@@ -5,19 +5,69 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from PySide6.QtWidgets import (
+    QColorDialog,
     QComboBox,
     QFormLayout,
     QGroupBox,
+    QHBoxLayout,
     QLineEdit,
+    QPushButton,
     QWidget,
 )
 
+from model.color_hsi import ColorHSI
 from model.virtual_filters.property_cues.presets.loader import load_preset_library
 from model.virtual_filters.property_cues.presets.model import PresetHintType
+from view.show_mode.show_ui_widgets.debug_viz_widgets import ColorLabel
 from view.utility_widgets.jogwheel_spinbox import JogwheelDoubleSpinBox, JogwheelSpinBox
 
 if TYPE_CHECKING:
     from model.virtual_filters.property_cues.presets.model import EffectPreset, PresetHintSpec
+
+
+class _ColorHintWidget(QWidget):
+    """Colour swatch + pick button backing a ``PresetHintType.COLOR`` hint.
+
+    Pairs the shared :class:`ColorLabel` swatch with a :class:`QColorDialog`,
+    matching the pattern used by ``ColorParameter``, ``ConstantUpdateDialog``
+    and ``ColorToColorwheelAdapterSetupWidget``. Exposes the authored colour
+    as the ``"h,s,i"`` string the preset evaluator expects.
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        self._color_label = ColorLabel()
+        self._color_label.setFixedSize(16, 16)
+        self._pick_button = QPushButton("Pick colour...")
+        row.addWidget(self._color_label)
+        row.addWidget(self._pick_button)
+        self.setLayout(row)
+        self._dialog: QColorDialog | None = None
+        self._pick_button.clicked.connect(self._on_pick)
+
+    def value(self) -> str:
+        return self._color_label.get_color().format_for_filter()
+
+    def set_value(self, text: str) -> None:
+        try:
+            self._color_label.set_color(ColorHSI.from_filter_str(str(text), strict=True))
+        except (TypeError, ValueError):
+            return
+
+    def _on_pick(self) -> None:
+        if self._dialog is None:
+            self._dialog = QColorDialog(self)
+            self._dialog.accepted.connect(self._on_color_accepted)
+        self._dialog.setCurrentColor(self._color_label.get_color().to_qt_color())
+        self._dialog.setModal(True)
+        self._dialog.show()
+
+    def _on_color_accepted(self) -> None:
+        if self._dialog is None:
+            return
+        self._color_label.set_color(ColorHSI.from_qt_color(self._dialog.currentColor()))
 
 
 class PresetPanel(QGroupBox):
@@ -101,6 +151,10 @@ class PresetPanel(QGroupBox):
             except (TypeError, ValueError):
                 pass
             return w2
+        if hint.type is PresetHintType.COLOR:
+            w3 = _ColorHintWidget()
+            w3.set_value(str(hint.default))
+            return w3
         line = QLineEdit()
         line.setText(str(hint.default))
         return line
@@ -119,6 +173,8 @@ class PresetPanel(QGroupBox):
             if widget is None:
                 continue
             if isinstance(widget, (JogwheelDoubleSpinBox, JogwheelSpinBox)):
+                out[hint.id] = widget.value()
+            elif isinstance(widget, _ColorHintWidget):
                 out[hint.id] = widget.value()
             elif isinstance(widget, QLineEdit):
                 out[hint.id] = widget.text()
@@ -153,5 +209,7 @@ class PresetPanel(QGroupBox):
                     widget.setValue(type(widget.value())(value))
                 except (TypeError, ValueError):
                     continue
+            elif isinstance(widget, _ColorHintWidget):
+                widget.set_value(str(value))
             elif isinstance(widget, QLineEdit):
                 widget.setText(str(value))
