@@ -1,15 +1,22 @@
 """write fixture to file."""
 
+from __future__ import annotations
+
+from dataclasses import dataclass, field
 from logging import getLogger
-from typing import Union
+from typing import TYPE_CHECKING, Union
 
 from model import Filter
-from model.filter import FilterTypeEnumeration
+from model.filter import DataType, FilterTypeEnumeration
 from model.filters.factory import construct_filter_instance
 from model.ofl.fixture import ColorSupport, UsedFixture
+from model.ofl.ofl_fixture import CapabilityType
 from model.patching.fixture_channel import FixtureChannel, FixtureChannelType
 from model.scene import FilterPage
 from model.virtual_filters.range_adapters import DimmerGlobalBrightnessMixinVFilter
+
+if TYPE_CHECKING:
+    from model import Scene
 
 logger = getLogger(__name__)
 
@@ -17,6 +24,57 @@ _additional_filter_depth = 100.0
 _filter_channel_height = 35.0
 
 _PAN_TILT_MASK = FixtureChannelType.PAN | FixtureChannelType.TILT
+_COLOR_MASK = (
+    FixtureChannelType.RED
+    | FixtureChannelType.GREEN
+    | FixtureChannelType.BLUE
+    | FixtureChannelType.WHITE
+    | FixtureChannelType.AMBER
+    | FixtureChannelType.UV
+)
+
+
+@dataclass
+class VirtualInputSpec:
+    """Describes one v-filter input port and how it wires into the generated graph.
+
+    A spec maps a single virtual-filter input port name onto the real filter + port that
+    should receive the v-filter's connected source (or an injected default constant).
+
+    ``universe_channels_if_dropped`` and ``aux_filters_if_dropped`` are the ids that must
+    be cleaned out of the generated graph if the input is both unconnected and has no
+    default, so the universe filter never carries a dangling terminal.
+    """
+
+    name: str
+    data_type: DataType
+    has_default: bool
+    default_payload: str | None
+    target_filter_id: str
+    target_port: str
+    universe_channels_if_dropped: list[str] = field(default_factory=list)
+    aux_filters_if_dropped: list[str] = field(default_factory=list)
+
+
+@dataclass
+class FixtureFilterGraph:
+    """Result of :func:`build_fixture_filter_graph`.
+
+    ``universe_filter`` is the top-level :attr:`FilterTypeEnumeration.FILTER_UNIVERSE_OUTPUT`
+    filter whose configuration holds all DMX channel indices for the fixture.
+    ``auxiliary_filters`` are the colour / pan-tilt / dimmer adapters already wired to
+    the universe filter via ``universe_filter.channel_links``. ``virtual_inputs``
+    describes the port signature that a :class:`UniverseVFilter` should expose, in the
+    order they appear in the fixture.
+    """
+
+    universe_filter: Filter
+    auxiliary_filters: list[Filter]
+    virtual_inputs: list[VirtualInputSpec]
+
+    def all_filters(self) -> list[Filter]:
+        """Return every generated filter in creation order."""
+        return [*self.auxiliary_filters, self.universe_filter]
 
 
 def _has_type(channel: FixtureChannel | None, type_mask: FixtureChannelType) -> bool:
@@ -69,47 +127,85 @@ def _sanitize_name(input_: str | dict | None) -> str:
     return input_.replace(" ", "_").replace("/", "_").replace("\\", "_")
 
 
-def place_fixture_filters_in_scene(
-    fixture: UsedFixture | tuple[UsedFixture, ColorSupport],
-    filter_page: FilterPage,
-    output_map: dict[Union[ColorSupport, str], str] | None = None,
-) -> bool:
-    """Generate fixture control filters from a given fixture.
+def _resolve_channel_default_dmx(channel: FixtureChannel) -> int | None:
+    """Resolve a channel's default DMX byte from its OFL template.
 
-    Purpose of the output map: A fixture has certain features (such as color segments). These features receive special
-    filters to drive them. Their input ports are placed in this map in order to enable higher level automated tools
-    (such as the effects stack system) to find them and connect to them.
-
-    Args:
-        fixture: The fixture to generate filters from.
-        filter_page: The page to place the new filters in.
-        output_map: A map that should receive the mapped fixture features.
-
-    Returns:
-        True if the operation was successful.
-
+    Returns ``None`` when the template is missing or the ``defaultValue`` cannot be parsed
+    into an 8-bit value. Callers decide whether to fall back to a semantic default
+    (white / open / 100%) or drop the channel.
     """
-    # TODO output_map do nothing
-    if isinstance(fixture, tuple):
-        fixture = fixture[0]
+    template = channel.channel_template if channel is not None else None
+    if template is None:
+        return None
+    raw = template.defaultValue
+    if isinstance(raw, int):
+        return max(0, min(255, raw))
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text.endswith("%"):
+            try:
+                pct = float(text[:-1])
+            except ValueError:
+                return None
+            return max(0, min(255, round(pct * 255 / 100)))
+        try:
+            return max(0, min(255, int(text)))
+        except ValueError:
+            return None
+    return None
 
-    scene = filter_page.parent_scene
-    name = f"{fixture.parent_universe}-{fixture.start_index + 1} {fixture.name}"
-    avg_x = 0.0
-    avg_count = 0
-    max_y = 0.0
 
-    for filter_ in filter_page.filters:
-        filter_position_x = filter_.pos[0] or 0
-        if filter_.filter_type not in [
-            FilterTypeEnumeration.FILTER_UNIVERSE_OUTPUT,
-            FilterTypeEnumeration.VFILTER_UNIVERSE,
-        ]:
-            avg_x = filter_position_x
-            avg_count += 1
-        max_y = max(max_y, filter_.pos[1] or 0)
-    avg_x /= max(avg_count, 1)
+def _resolve_shutter_open_dmx(channel: FixtureChannel) -> int | None:
+    """Return the DMX midpoint of a ``ShutterStrobe`` "Open" capability, else None."""
+    if channel is None or channel.channel_template is None:
+        return None
+    for capability in channel.channel_template.get_capabilities():
+        if capability.type != CapabilityType.SHUTTER_STROBE:
+            continue
+        if capability.capabilityProperties.get("shutterEffect") == "Open":
+            lo, hi = capability.dmxRange
+            return max(0, min(255, (lo + hi) // 2))
+    return None
 
+
+def _default_dmx_for_channel(channel: FixtureChannel) -> int | None:
+    """Full fallback chain for a single channel's default DMX byte.
+
+    Precedence (per plan): OFL ``defaultValue`` wins. When that is unset or unparsable,
+    colour / shutter / intensity channels fall back to white / open / 100% respectively.
+    Everything else returns ``None`` so the universe terminal is dropped when the
+    corresponding v-filter input is unconnected.
+    """
+    explicit = _resolve_channel_default_dmx(channel)
+    if explicit is not None:
+        return explicit
+    if _has_type(channel, FixtureChannelType.INTENSITY):
+        return 255
+    if _has_type(channel, _COLOR_MASK):
+        return 255
+    shutter_open = _resolve_shutter_open_dmx(channel)
+    if shutter_open is not None:
+        return shutter_open
+    return None
+
+
+def build_fixture_filter_graph(
+    fixture: UsedFixture,
+    scene: Scene,
+    filter_id_prefix: str,
+) -> FixtureFilterGraph:
+    """Build the universe-output + adapter graph for a single fixture.
+
+    Pure in the sense that it does not mutate ``scene``'s filter list; all generated
+    filters are returned in :class:`FixtureFilterGraph`. The same adapter heuristics as
+    :func:`place_fixture_filters_in_scene` are applied (pan/tilt-fine detection, RGB(W)
+    detection, dimmer detection with optional 16-bit split, colour-brightness mixin
+    insertion when no dimmer is present).
+
+    ``filter_id_prefix`` scopes every generated filter id so multiple graphs for the
+    same fixture coexist in one scene without colliding. Positions are left at
+    ``(0, 0)`` — callers that need editor layout apply positions afterwards.
+    """
     universe_configs: dict[str, str] = {"universe": str(fixture.parent_universe)}
     for index in range(fixture.channel_length):
         base_name = _sanitize_name(fixture.get_fixture_channel(index).name or str(index))
@@ -120,59 +216,34 @@ def place_fixture_filters_in_scene(
             suffix += 1
         universe_configs[selected_name] = str(fixture.start_index + index + 1)
 
-    # Route through the factory so UniverseOutput._rebuild_io populates in_data_types /
-    # default_values from the configs. A direct Filter(...) call would land as a bare Filter
-    # with empty I/O dicts and leave the resulting editor node without ports.
-    filter_ = construct_filter_instance(
+    universe_filter = construct_filter_instance(
         scene=scene,
         filter_type=FilterTypeEnumeration.FILTER_UNIVERSE_OUTPUT,
-        filter_id=f"universe-output_{_sanitize_name(name)}",
-        pos=(avg_x, max_y + (_filter_channel_height * fixture.channel_length) / 2),
+        filter_id=f"{filter_id_prefix}universe-output",
+        pos=(0, 0),
         filter_configurations=universe_configs,
     )
-    already_added_filters = [filter_]
 
-    scene.append_filter(filter_)
-    filter_page.filters.append(filter_)
+    auxiliary_filters: list[Filter] = []
+    virtual_inputs: list[VirtualInputSpec] = []
+    color_adapter_filters: list[Filter] = []
+    color_adapter_universe_channels: list[list[str]] = []
+    global_dimmer_found = False
+    adapter_counter = 0
+    pan_counter = 0
+    tilt_counter = 0
+    color_counter = 0
+    dimmer_counter = 0
+    direct_counter = 0
 
-    added_depth = _check_and_add_auxiliary_filters(
-        fixture, filter_page, filter_, avg_x, max_y, name, already_added_filters, output_map
-    )
-    for f in already_added_filters:
-        f.pos = (f.pos[0] + added_depth, f.pos[1])
-    return True
+    direct_universe_channels: set[str] = {
+        key for key in universe_configs if key != "universe"
+    }
 
-
-def _check_and_add_auxiliary_filters(
-    fixture: UsedFixture,
-    fp: FilterPage,
-    universe_filter: Filter,
-    x: float,
-    y: float,
-    name: str,
-    already_added_filters: list[Filter],
-    output_map: dict[ColorSupport | str, str] | None = None,
-) -> float:
-    channel_count = fixture.channel_length
-    i = 0
-
-    color_inputs = []
-    global_dimmer_found: bool = False
-    added_depth = 0
-    y_shift = y
-
-    # Precompute the fine-intensity channels once. They only matter inside the dimmer branch below,
-    # and recomputing them per candidate channel was an O(N^2) spike flagged in review.
     fine_intensity_channels: list[FixtureChannel] = [
         fc for fc in fixture.fixture_channels if _has_type(fc, FixtureChannelType.INTENSITY) and _is_fine(fc)
     ]
     double_channel_dimmer_required = bool(fine_intensity_channels)
-
-    def compute_filter_height(channel_count_: int, filter_index: int, filter_chan_count: int = 1) -> float:
-        nonlocal y_shift
-        f = float(10 * channel_count_ + filter_index * 45 + y_shift)
-        y_shift += _filter_channel_height * filter_chan_count
-        return f
 
     for index, channel in enumerate(fixture.fixture_channels):
         try:
@@ -190,7 +261,6 @@ def _check_and_add_auxiliary_filters(
                 and not _is_fine(prev_channel)
                 and bool(prev_channel.type & channel.type & _PAN_TILT_MASK)
             )
-
             is_rgb_start = (
                 _has_type(channel, FixtureChannelType.RED)
                 and not _is_fine(channel)
@@ -204,138 +274,304 @@ def _check_and_add_auxiliary_filters(
                 and _has_type(next3, FixtureChannelType.WHITE)
                 and not _is_fine(next3)
             )
-
             is_dimmer = _has_type(channel, FixtureChannelType.INTENSITY) and not _is_fine(channel)
 
             if is_pan_tilt_fine:
-                adapter_name = _sanitize_name(f"pos2channel_{i}_{name}")
+                adapter_id = _sanitize_name(f"{filter_id_prefix}pos2channel_{adapter_counter}")
                 split_filter = construct_filter_instance(
-                    scene=fp.parent_scene,
-                    filter_id=adapter_name,
+                    scene=scene,
+                    filter_id=adapter_id,
                     filter_type=FilterTypeEnumeration.FILTER_ADAPTER_16BIT_TO_DUAL_8BIT,
-                    pos=(int(x - _additional_filter_depth), compute_filter_height(channel_count, i)),
+                    pos=(0, 0),
                 )
-                added_depth = max(added_depth, _additional_filter_depth)
-                fp.parent_scene.append_filter(split_filter)
-                adapter_name = split_filter.filter_id
-                universe_filter.channel_links[_sanitize_name(prev_channel.name)] = adapter_name + ":value_upper"
-                universe_filter.channel_links[_sanitize_name(channel.name)] = adapter_name + ":value_lower"
-                fp.filters.append(split_filter)
-                # if output_map is not None:
-                #    output_map[c[c_i]] = split_filter.filter_id + ":value" #FIXME
-                already_added_filters.append(split_filter)
-                i += 1
+                auxiliary_filters.append(split_filter)
+                prev_sanitized = _sanitize_name(prev_channel.name)
+                this_sanitized = _sanitize_name(channel.name)
+                universe_filter.channel_links[prev_sanitized] = f"{adapter_id}:value_upper"
+                universe_filter.channel_links[this_sanitized] = f"{adapter_id}:value_lower"
+                direct_universe_channels.discard(prev_sanitized)
+                direct_universe_channels.discard(this_sanitized)
+
+                is_pan = bool(prev_channel.type & FixtureChannelType.PAN)
+                axis_label = "pan" if is_pan else "tilt"
+                if is_pan:
+                    axis_index = pan_counter
+                    pan_counter += 1
+                else:
+                    axis_index = tilt_counter
+                    tilt_counter += 1
+
+                upper_default = _default_dmx_for_channel(prev_channel)
+                lower_default = _default_dmx_for_channel(channel)
+                has_default = upper_default is not None and lower_default is not None
+                combined = (upper_default << 8) | lower_default if has_default else None
+                virtual_inputs.append(VirtualInputSpec(
+                    name=f"{axis_label}_{axis_index}",
+                    data_type=DataType.DT_16_BIT,
+                    has_default=has_default,
+                    default_payload=str(combined) if combined is not None else None,
+                    target_filter_id=adapter_id,
+                    target_port="value",
+                    universe_channels_if_dropped=[prev_sanitized, this_sanitized],
+                    aux_filters_if_dropped=[adapter_id],
+                ))
+                adapter_counter += 1
             elif is_rgb_start:
                 if has_adjacent_white:
-                    adapter_name = _sanitize_name(f"color2rgbw_{i}_{name}")
-                    rgbw_filter = construct_filter_instance(
-                        scene=fp.parent_scene,
-                        filter_id=adapter_name,
+                    adapter_id = _sanitize_name(f"{filter_id_prefix}color2rgbw_{adapter_counter}")
+                    adapter_filter = construct_filter_instance(
+                        scene=scene,
+                        filter_id=adapter_id,
                         filter_type=FilterTypeEnumeration.FILTER_ADAPTER_COLOR_TO_RGBW,
-                        pos=(x - _additional_filter_depth, compute_filter_height(channel_count, i)),
+                        pos=(0, 0),
                     )
-                    added_depth = max(added_depth, _additional_filter_depth)
-                    color_inputs.append(rgbw_filter)
-                    fp.parent_scene.append_filter(rgbw_filter)
-                    adapter_name = rgbw_filter.filter_id
-                    universe_filter.channel_links[_sanitize_name(channel.name)] = adapter_name + ":r"
-                    universe_filter.channel_links[_sanitize_name(next1.name)] = adapter_name + ":g"
-                    universe_filter.channel_links[_sanitize_name(next2.name)] = adapter_name + ":b"
-                    universe_filter.channel_links[_sanitize_name(next3.name)] = adapter_name + ":w"
-                    fp.filters.append(rgbw_filter)
-                    already_added_filters.append(rgbw_filter)
+                    channel_ports = [("r", channel), ("g", next1), ("b", next2), ("w", next3)]
                 else:
-                    adapter_name = _sanitize_name(f"color2rgb_{i}_{name}")
-                    rgb_filter = construct_filter_instance(
-                        scene=fp.parent_scene,
-                        filter_id=adapter_name,
+                    adapter_id = _sanitize_name(f"{filter_id_prefix}color2rgb_{adapter_counter}")
+                    adapter_filter = construct_filter_instance(
+                        scene=scene,
+                        filter_id=adapter_id,
                         filter_type=FilterTypeEnumeration.FILTER_ADAPTER_COLOR_TO_RGB,
-                        pos=(x - _additional_filter_depth, compute_filter_height(channel_count, i)),
+                        pos=(0, 0),
                     )
-                    added_depth = max(added_depth, _additional_filter_depth)
-                    fp.parent_scene.append_filter(rgb_filter)
-                    adapter_name = rgb_filter.filter_id
-                    color_inputs.append(rgb_filter)
-                    universe_filter.channel_links[_sanitize_name(channel.name)] = adapter_name + ":r"
-                    universe_filter.channel_links[_sanitize_name(next1.name)] = adapter_name + ":g"
-                    universe_filter.channel_links[_sanitize_name(next2.name)] = adapter_name + ":b"
-                    fp.filters.append(rgb_filter)
-                    already_added_filters.append(rgb_filter)
-                # if output_map is not None:
-                #    output_map[c[c_i]] = adapter_name + ":value" # FIXME
-                i += 1
+                    channel_ports = [("r", channel), ("g", next1), ("b", next2)]
+
+                auxiliary_filters.append(adapter_filter)
+                color_adapter_filters.append(adapter_filter)
+                affected_universe_channels: list[str] = []
+                for port, ch in channel_ports:
+                    sanitized = _sanitize_name(ch.name)
+                    universe_filter.channel_links[sanitized] = f"{adapter_id}:{port}"
+                    direct_universe_channels.discard(sanitized)
+                    affected_universe_channels.append(sanitized)
+                color_adapter_universe_channels.append(affected_universe_channels)
+
+                virtual_inputs.append(VirtualInputSpec(
+                    name=f"color_{color_counter}",
+                    data_type=DataType.DT_COLOR,
+                    has_default=True,
+                    default_payload="0.0,0.0,1.0",
+                    target_filter_id=adapter_id,
+                    target_port="value",
+                    universe_channels_if_dropped=affected_universe_channels,
+                    aux_filters_if_dropped=[adapter_id],
+                ))
+                color_counter += 1
+                adapter_counter += 1
             elif is_dimmer:
-                dimmer_name = _sanitize_name(f"dimmer_{i}_{name}")
-                global_dimmer_filter = DimmerGlobalBrightnessMixinVFilter(
-                    scene=fp.parent_scene,
-                    filter_id=dimmer_name,
-                    pos=(int(x - 2 * _additional_filter_depth), int(compute_filter_height(channel_count, i))),
+                dimmer_id = _sanitize_name(f"{filter_id_prefix}dimmer_{dimmer_counter}")
+                dimmer_mixin = DimmerGlobalBrightnessMixinVFilter(
+                    scene=scene,
+                    filter_id=dimmer_id,
+                    pos=(0, 0),
                 )
                 if double_channel_dimmer_required:
-                    global_dimmer_filter.filter_configurations["has_16bit_output"] = "true"
-                    global_dimmer_filter.filter_configurations["has_8bit_output"] = "false"
+                    dimmer_mixin.filter_configurations["has_16bit_output"] = "true"
+                    dimmer_mixin.filter_configurations["has_8bit_output"] = "false"
                 else:
-                    global_dimmer_filter.filter_configurations["has_16bit_output"] = "false"
-                    global_dimmer_filter.filter_configurations["has_8bit_output"] = "true"
-                global_dimmer_filter.deserialize()
-                added_depth = max(added_depth, 2 * _additional_filter_depth)
+                    dimmer_mixin.filter_configurations["has_16bit_output"] = "false"
+                    dimmer_mixin.filter_configurations["has_8bit_output"] = "true"
+                dimmer_mixin.deserialize()
+                auxiliary_filters.append(dimmer_mixin)
                 global_dimmer_found = True
-                fp.filters.append(global_dimmer_filter)
-                fp.parent_scene.append_filter(global_dimmer_filter)
-                already_added_filters.append(global_dimmer_filter)
-                dimmer_name = global_dimmer_filter.filter_id
-                x += 10
 
+                this_sanitized = _sanitize_name(channel.name)
+                aux_drops: list[str] = [dimmer_id]
+                univ_drops: list[str] = [this_sanitized]
                 if double_channel_dimmer_required:
-                    adapter_name = _sanitize_name(f"dimmer2byte_{i}_{name}")
-                    dimmer_to_byte_filter = construct_filter_instance(
-                        scene=fp.parent_scene,
-                        filter_id=adapter_name,
+                    splitter_id = _sanitize_name(f"{filter_id_prefix}dimmer2byte_{dimmer_counter}")
+                    splitter = construct_filter_instance(
+                        scene=scene,
+                        filter_id=splitter_id,
                         filter_type=FilterTypeEnumeration.FILTER_ADAPTER_16BIT_TO_DUAL_8BIT,
-                        pos=(x - _additional_filter_depth, compute_filter_height(channel_count, i)),
+                        pos=(0, 0),
                     )
-                    fp.parent_scene.append_filter(dimmer_to_byte_filter)
-                    already_added_filters.append(dimmer_to_byte_filter)
-                    adapter_name = dimmer_to_byte_filter.filter_id
-                    dimmer_to_byte_filter.channel_links["value"] = dimmer_name + ":dimmer_out16b"
-                    fp.filters.append(dimmer_to_byte_filter)
-
-                if double_channel_dimmer_required:
-                    universe_filter.channel_links[_sanitize_name(channel.name)] = adapter_name + ":value_upper"
+                    splitter.channel_links["value"] = f"{dimmer_id}:dimmer_out16b"
+                    auxiliary_filters.append(splitter)
+                    universe_filter.channel_links[this_sanitized] = f"{splitter_id}:value_upper"
+                    direct_universe_channels.discard(this_sanitized)
+                    aux_drops.append(splitter_id)
                     for fc in fine_intensity_channels:
-                        universe_filter.channel_links[_sanitize_name(fc.name)] = adapter_name + ":value_lower"
+                        fc_sanitized = _sanitize_name(fc.name)
+                        universe_filter.channel_links[fc_sanitized] = f"{splitter_id}:value_lower"
+                        direct_universe_channels.discard(fc_sanitized)
+                        univ_drops.append(fc_sanitized)
                 else:
-                    universe_filter.channel_links[_sanitize_name(channel.name)] = dimmer_name + ":dimmer_out8b"
+                    universe_filter.channel_links[this_sanitized] = f"{dimmer_id}:dimmer_out8b"
+                    direct_universe_channels.discard(this_sanitized)
 
-                i += 1
+                virtual_inputs.append(VirtualInputSpec(
+                    name=f"dimmer_{dimmer_counter}",
+                    data_type=DataType.DT_8_BIT,
+                    has_default=True,
+                    default_payload=str(_default_dmx_for_channel(channel) or 255),
+                    target_filter_id=dimmer_id,
+                    target_port="input",
+                    universe_channels_if_dropped=univ_drops,
+                    aux_filters_if_dropped=aux_drops,
+                ))
+                dimmer_counter += 1
         except IndexError:
             continue
-        if i > 0:
-            pos = universe_filter.pos
-            universe_filter.pos = (x + 11, pos[1])
 
     if (
         not global_dimmer_found
-        and str(fp.parent_scene.board_configuration.ui_hints.get("color-mixin-auto-add-disabled")).lower() != "true"
+        and str(scene.board_configuration.ui_hints.get("color-mixin-auto-add-disabled")).lower() != "true"
     ):
-        for color_input_filter in color_inputs:
+        for color_input_filter, affected_channels in zip(color_adapter_filters, color_adapter_universe_channels):
             brightness_mixin_filter = construct_filter_instance(
-                scene=fp.parent_scene,
+                scene=scene,
                 filter_type=FilterTypeEnumeration.VFILTER_COLOR_GLOBAL_BRIGHTNESS_MIXIN,
                 filter_id=color_input_filter.filter_id + "__brightness_mixin",
-                pos=(color_input_filter.pos[0] - _additional_filter_depth, color_input_filter.pos[1]),
+                pos=(0, 0),
             )
-            fp.filters.append(brightness_mixin_filter)
-            added_depth = max(added_depth, 2 * _additional_filter_depth)
-            fp.parent_scene.append_filter(brightness_mixin_filter)
+            auxiliary_filters.append(brightness_mixin_filter)
             color_input_filter.channel_links["value"] = brightness_mixin_filter.filter_id + ":out"
-            if output_map is not None:
-                update_list = []
-                for k, v in output_map.items():
-                    if v == color_input_filter.filter_id + ":value":
-                        update_list.append((k, brightness_mixin_filter.filter_id + ":color_in"))
-                for k, v in update_list:
-                    output_map[k] = v
-            already_added_filters.append(brightness_mixin_filter)
+            # Redirect the matching virtual input to the mixin's ``color_in`` and widen
+            # the drop set to include the mixin so the cleanup pass can remove it too.
+            for vi in virtual_inputs:
+                if vi.target_filter_id == color_input_filter.filter_id and vi.target_port == "value":
+                    vi.target_filter_id = brightness_mixin_filter.filter_id
+                    vi.target_port = "color_in"
+                    vi.aux_filters_if_dropped.append(brightness_mixin_filter.filter_id)
+                    break
 
-    return added_depth
+    # Direct 8-bit channels — anything the adapter pass did not consume. The universe
+    # filter already carries the DMX index in its ``filter_configurations``; the v-filter
+    # input simply drives the matching terminal via ``channel_links``.
+    for channel in fixture.fixture_channels:
+        if not channel.name:
+            continue
+        sanitized = _sanitize_name(channel.name)
+        if sanitized not in direct_universe_channels:
+            continue
+        default_dmx = _default_dmx_for_channel(channel)
+        virtual_inputs.append(VirtualInputSpec(
+            name=sanitized,
+            data_type=DataType.DT_8_BIT,
+            has_default=default_dmx is not None,
+            default_payload=str(default_dmx) if default_dmx is not None else None,
+            target_filter_id=universe_filter.filter_id,
+            target_port=sanitized,
+            universe_channels_if_dropped=[sanitized],
+            aux_filters_if_dropped=[],
+        ))
+        direct_counter += 1
+        direct_universe_channels.discard(sanitized)
+
+    return FixtureFilterGraph(
+        universe_filter=universe_filter,
+        auxiliary_filters=auxiliary_filters,
+        virtual_inputs=virtual_inputs,
+    )
+
+
+def place_fixture_filters_in_scene(
+    fixture: UsedFixture | tuple[UsedFixture, ColorSupport],
+    filter_page: FilterPage,
+    output_map: dict[Union[ColorSupport, str], str] | None = None,
+) -> bool:
+    """Generate fixture control filters from a given fixture.
+
+    Thin wrapper over :func:`build_fixture_filter_graph` that also places filters into
+    ``filter_page.parent_scene`` / ``filter_page.filters`` and applies rough positions
+    so the resulting nodes do not overlap each other in the editor. The surfaced
+    behaviour (universe filter id, channel link shape, adapter type selection) is
+    identical to the pre-refactor implementation.
+
+    Args:
+        fixture: The fixture to generate filters from.
+        filter_page: The page to place the new filters in.
+        output_map: A map that should receive the mapped fixture features (currently unused).
+
+    Returns:
+        True if the operation was successful.
+
+    """
+    # TODO output_map do nothing
+    if isinstance(fixture, tuple):
+        fixture = fixture[0]
+
+    scene = filter_page.parent_scene
+    name = f"{fixture.parent_universe}-{fixture.start_index + 1} {fixture.name}"
+    avg_x = 0.0
+    avg_count = 0
+    max_y = 0.0
+    for filter_ in filter_page.filters:
+        filter_position_x = filter_.pos[0] or 0
+        if filter_.filter_type not in [
+            FilterTypeEnumeration.FILTER_UNIVERSE_OUTPUT,
+            FilterTypeEnumeration.VFILTER_UNIVERSE,
+        ]:
+            avg_x = filter_position_x
+            avg_count += 1
+        max_y = max(max_y, filter_.pos[1] or 0)
+    avg_x /= max(avg_count, 1)
+
+    graph = build_fixture_filter_graph(
+        fixture=fixture,
+        scene=scene,
+        filter_id_prefix=f"{_sanitize_name(name)}__",
+    )
+
+    graph.universe_filter.filter_id = f"universe-output_{_sanitize_name(name)}"
+    graph.universe_filter.pos = (
+        avg_x,
+        max_y + (_filter_channel_height * fixture.channel_length) / 2,
+    )
+
+    # Rewrite auxiliary channel_link references so the universe filter and inter-adapter
+    # wiring still match now that the universe filter id changed.
+    original_universe_id = f"{_sanitize_name(name)}__universe-output"
+    _rewrite_source_ids(graph, original_universe_id, graph.universe_filter.filter_id)
+
+    for filter_ in graph.all_filters():
+        scene.append_filter(filter_)
+        filter_page.filters.append(filter_)
+
+    _apply_editor_layout(graph, fixture, avg_x, max_y, name)
+    return True
+
+
+def _rewrite_source_ids(graph: FixtureFilterGraph, old_id: str, new_id: str) -> None:
+    """Replace ``old_id:`` source references with ``new_id:`` across the whole graph.
+
+    Only invoked by :func:`place_fixture_filters_in_scene` which renames the universe
+    filter after :func:`build_fixture_filter_graph` has already wired cross-references.
+    """
+    for filter_ in graph.all_filters():
+        for key, value in list(filter_.channel_links.items()):
+            if value.startswith(f"{old_id}:"):
+                filter_.channel_links[key] = value.replace(f"{old_id}:", f"{new_id}:", 1)
+
+
+def _apply_editor_layout(
+    graph: FixtureFilterGraph,
+    fixture: UsedFixture,
+    base_x: float,
+    base_y: float,
+    display_name: str,
+) -> None:
+    """Spread the generated filters vertically so the editor node graph is readable.
+
+    Matches the layout pass the pre-refactor implementation performed inline. Positions
+    are irrelevant to fish execution and to v-filter instantiation; they only exist so
+    the show browser's double-click path does not stack every node at ``(0, 0)``.
+    """
+    channel_count = fixture.channel_length
+    y_shift = base_y
+    added_depth = 0.0
+
+    for i, filter_ in enumerate(graph.auxiliary_filters):
+        depth_from_base = _additional_filter_depth
+        if filter_.filter_type == FilterTypeEnumeration.VFILTER_DIMMER_BRIGHTNESS_MIXIN:
+            depth_from_base = 2 * _additional_filter_depth
+        y = float(10 * channel_count + i * 45 + y_shift)
+        filter_.pos = (base_x - depth_from_base, y)
+        y_shift += _filter_channel_height
+        added_depth = max(added_depth, depth_from_base)
+
+    graph.universe_filter.pos = (
+        graph.universe_filter.pos[0] + added_depth,
+        graph.universe_filter.pos[1],
+    )

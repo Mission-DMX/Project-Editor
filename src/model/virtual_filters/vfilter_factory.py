@@ -27,6 +27,7 @@ from model.virtual_filters.range_adapters import (
     SixteenBitToFloatRange,
 )
 from model.virtual_filters.sequencer_vfilter import SequencerFilter
+from model.virtual_filters.universe_vfilter import UniverseVFilter
 
 if TYPE_CHECKING:
     from model import Scene
@@ -63,10 +64,7 @@ def _construct_virtual_filter_instance_legacy(
         case FilterTypeEnumeration.VFILTER_AUTOTRACKER:
             return AutoTrackerFilter(scene, filter_id, pos=pos)
         case FilterTypeEnumeration.VFILTER_UNIVERSE:
-            # TODO implement a virtual filter that accepts a patching fixture as configuration making sure that one can
-            # edit the patching and does not have to edit all universe filters by hand. Filling in defaults for channels
-            # should also be possible causing the v-filter to instantiate constants.
-            return None
+            return UniverseVFilter(scene, filter_id, pos=pos)
         case FilterTypeEnumeration.VFILTER_FILTER_ADAPTER_16BIT_TO_FLOAT_RANGE:
             return SixteenBitToFloatRange(scene, filter_id, pos=pos)
         case FilterTypeEnumeration.VFILTER_FILTER_ADAPTER_8BIT_TO_FLOAT_RANGE:

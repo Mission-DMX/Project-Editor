@@ -104,6 +104,7 @@ from view.show_mode.editor.nodes.impl.trigonometics import (
     TrigonometricSineNode,
     TrigonometricTangentNode,
 )
+from view.show_mode.editor.nodes.impl.universe_vfilter_node import UniverseVFilterNode
 from view.show_mode.editor.nodes.impl.universenode import UniverseNode
 from view.show_mode.editor.nodes.impl.waves import SawtoothWaveNode, SquareWaveNode, TriangleWaveNode
 from view.show_mode.editor.nodes.import_node import ImportNode
@@ -136,6 +137,7 @@ type_to_node: dict[int, str] = {
     FilterTypeEnumeration.FILTER_ADAPTER_16BIT_TO_BOOL: Adapter16BitToBoolNode.nodeName,
     FilterTypeEnumeration.FILTER_ARITHMETICS_MAC: ArithmeticMACNode.nodeName,
     FilterTypeEnumeration.FILTER_UNIVERSE_OUTPUT: UniverseNode.nodeName,
+    FilterTypeEnumeration.VFILTER_UNIVERSE: UniverseVFilterNode.nodeName,
     FilterTypeEnumeration.FILTER_ARITHMETICS_FLOAT_TO_16BIT: ArithmeticFloatTo16BitNode.nodeName,
     FilterTypeEnumeration.FILTER_ARITHMETICS_FLOAT_TO_8BIT: ArithmeticFloatTo8BitNode.nodeName,
     FilterTypeEnumeration.FILTER_ARITHMETICS_ROUND: ArithmeticRoundNode.nodeName,

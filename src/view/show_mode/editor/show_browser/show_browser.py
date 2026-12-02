@@ -20,8 +20,9 @@ from PySide6.QtWidgets import (
 )
 
 from controller.file.transmitting_to_fish import transmit_to_fish
-from controller.show_manipulation.fixture_to_filter import place_fixture_filters_in_scene
 from model import BoardConfiguration, Scene, UIPage
+from model.filter import FilterTypeEnumeration
+from model.filters.factory import construct_filter_instance
 from model.control_desk import BankSet
 from model.ofl.fixture import UsedFixture
 from model.scene import FilterPage
@@ -351,14 +352,53 @@ class ShowBrowser:
                 self._show.broadcaster.uipage_opened_in_editor_requested.emit({"uipage": data})
 
     def _universe_item_double_clicked(self, item: QTreeWidgetItem) -> None:
+        """Insert a :class:`UniverseVFilter` bound to the clicked fixture into the open scene.
+
+        Replaces the previous direct ``place_fixture_filters_in_scene`` call so patching
+        changes on the fixture propagate automatically at serialization time instead of
+        requiring a manual rebuild of every universe filter.
+        """
         if not isinstance(item, AnnotatedTreeWidgetItem):
             return
-        if isinstance(item.annotated_data, UsedFixture):
-            current_widget = self._editor_tab_widget.currentWidget()
-            if isinstance(current_widget, SceneTabWidget) and place_fixture_filters_in_scene(
-                item.annotated_data, current_widget.filter_page
+        if not isinstance(item.annotated_data, UsedFixture):
+            return
+        current_widget = self._editor_tab_widget.currentWidget()
+        if not isinstance(current_widget, SceneTabWidget):
+            return
+        fixture = item.annotated_data
+        filter_page = current_widget.filter_page
+        scene = filter_page.parent_scene
+
+        avg_x = 0.0
+        avg_count = 0
+        max_y = 0.0
+        for existing in filter_page.filters:
+            x = existing.pos[0] or 0
+            if existing.filter_type not in (
+                FilterTypeEnumeration.FILTER_UNIVERSE_OUTPUT,
+                FilterTypeEnumeration.VFILTER_UNIVERSE,
             ):
-                current_widget.refresh()
+                avg_x += x
+                avg_count += 1
+            max_y = max(max_y, existing.pos[1] or 0)
+        avg_x /= max(avg_count, 1)
+
+        filter_id = scene.ensure_name_uniqueness(
+            f"universe-vfilter_{fixture.parent_universe}-{fixture.start_index + 1}"
+        )
+        v_filter = construct_filter_instance(
+            scene=scene,
+            filter_type=FilterTypeEnumeration.VFILTER_UNIVERSE,
+            filter_id=filter_id,
+            pos=(avg_x, max_y + 50.0),
+            filter_configurations={"fixture-uuid": str(fixture.uuid)},
+        )
+        if v_filter is None:
+            logger.warning("Failed to construct UniverseVFilter for fixture %s", fixture.uuid)
+            return
+        scene.append_filter(v_filter)
+        filter_page.filters.append(v_filter)
+        current_widget.refresh()
 
     def _upload_showfile(self) -> None:
         try:

@@ -43,6 +43,7 @@ from .node_editor_widgets.lua_widget import LuaScriptConfigWidget
 from .node_editor_widgets.number_constant_settings_widget import NumberConstantSettingsWidget
 from .node_editor_widgets.sequencer_editor.widget import SequencerEditor
 from .node_editor_widgets.strobe_generator_config_widget import StrobeGeneratorConfigWidget
+from .node_editor_widgets.universe_vfilter_settings_widget import UniverseVFilterSettingsWidget
 
 if TYPE_CHECKING:
     from PySide6.QtGui import QCloseEvent, QFocusEvent, QKeyEvent, QMouseEvent, QPainter
@@ -144,6 +145,8 @@ def check_if_filter_has_special_widget(filter_: Filter) -> NodeEditorFilterConfi
         return PanTiltConstantWidget(filter_)
     if filter_.filter_type == int(FilterTypeEnumeration.VFILTER_AUTOTRACKER):
         return AutotrackerSettingsWidget()
+    if filter_.filter_type == int(FilterTypeEnumeration.VFILTER_UNIVERSE):
+        return UniverseVFilterSettingsWidget(filter_)
     if filter_.filter_type == int(FilterTypeEnumeration.VFILTER_EFFECTSSTACK):
         return EffectsStackFilterConfigWidget(filter_)
     if filter_.filter_type == int(FilterTypeEnumeration.VFILTER_IMPORT):

@@ -99,6 +99,7 @@ from view.show_mode.editor.nodes.impl.trigonometics import (
     TrigonometricSineNode,
     TrigonometricTangentNode,
 )
+from view.show_mode.editor.nodes.impl.universe_vfilter_node import UniverseVFilterNode
 from view.show_mode.editor.nodes.impl.universenode import UniverseNode
 from view.show_mode.editor.nodes.impl.waves import SawtoothWaveNode, SquareWaveNode, TriangleWaveNode
 from view.show_mode.editor.nodes.import_node import ImportNode
@@ -175,6 +176,7 @@ class FilterNodeLibrary(NodeLibrary):
         self.addNodeType(ColorBrightnessMixinNode, [("Adapters",)])
         self.addNodeType(DimmerBrightnessMixinNode, [("Adapters",)])
         self.addNodeType(UniverseNode, [("Adapters",)])
+        self.addNodeType(UniverseVFilterNode, [("Adapters",)])
 
     def _register_arithmetic_nodes(self) -> None:
         """Register all the arithmetics nodes."""
