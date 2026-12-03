@@ -202,8 +202,13 @@ class MovingHead(StageObject):
             # The colour comes from any mapped colour role OR a configured wheel —
             # all three need the beam colour reset to black until the first DMX
             # frame arrives so stale values from the yaml don't leak through.
+            from model.visualizer.dmx.dmx_parser import normalise_color_mapping
+
+            # Colour mapping is now ``{role: list[int]}``; normalise legacy int-per-role
+            # configs so a non-empty list for any colour role still triggers the reset.
+            normalised_col_map = normalise_color_mapping(col_map)
             has_color = any(
-                col_map.get(role, -1) >= 0 for role in ("red", "green", "blue", "white", "amber", "uv")
+                normalised_col_map.get(role) for role in ("red", "green", "blue", "white", "amber", "uv")
             ) or bool((loaded_device_config.get("color") or {}).get("wheel"))
             if has_dimmer:
                 # Dimmer channel mapped: open until the first movement frame arrives.

@@ -674,13 +674,18 @@ class StageEditorWidget(QtWidgets.QWidget):
         else:
             self._par_dimmer_label.setText("(none)")
 
-        col_map = col.get("mapping", {}) if col else {}
+        col_map = normalise_color_mapping(col.get("mapping", {})) if col else {}
         col_start = col.get("start_channel", 0) if col else 0
         role_bits = []
         for role in ("red", "green", "blue", "white"):
-            off = int(col_map.get(role, -1))
-            if off >= 0:
-                role_bits.append(f"{role[0].upper()}=CH{col_start + off + 1}")
+            offsets = col_map.get(role, [])
+            if not offsets:
+                continue
+            # Show the first mapped channel for the label; aggregation badge below
+            # (``_rebuild_col_combos``) surfaces that there are additional segments.
+            off = offsets[0]
+            suffix = f" +{len(offsets) - 1}" if len(offsets) > 1 else ""
+            role_bits.append(f"{role[0].upper()}=CH{col_start + off + 1}{suffix}")
         self._par_color_label.setText(", ".join(role_bits) if role_bits else "(none)")
 
     def _on_par_device_changed(self, _: int) -> None:
@@ -824,12 +829,19 @@ class StageEditorWidget(QtWidgets.QWidget):
     # DMX lock / unlock logic
 
     def _has_dmx_role(self, obj: StageObject, section: str, role: MovementRole | ColorRole) -> bool:
-        """Check if a MovingHead has a DMX channel assigned for a given role."""
+        """Check if a MovingHead has a DMX channel assigned for a given role.
+
+        Movement mappings are ``{role: int}`` (single axis), colour mappings are
+        ``{role: list[int]}`` (one offset per fixture segment). Both shapes resolve
+        to "role is mapped" when at least one non-negative channel offset exists.
+        """
         dc = obj.device_config
         if not dc:
             return False
         sub = dc.get(section, {})
         mapping = sub.get("mapping", {})
+        if isinstance(role, ColorRole):
+            return bool(normalise_color_mapping(mapping).get(role.value))
         return mapping.get(role.value, -1) >= 0
 
     def _get_fixture_movement_range(self, obj: MovingHead) -> tuple[float, float, float, float]:
