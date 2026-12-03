@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from model.filter import FilterTypeEnumeration
 from model.filters.factory import construct_filter_instance
 from model.virtual_filters.universe_vfilter import UniverseVFilter
 from view.show_mode.editor.node_editor_widgets import NodeEditorFilterConfigWidget
@@ -230,6 +231,15 @@ class UniverseVFilterSettingsWidget(NodeEditorFilterConfigWidget):
             )
             return
 
+        # Adapter-owned output flags (dimmer mixin's has_8bit_output / has_16bit_output)
+        # are structural: the surrounding v-filter sets them from the fixture's channel
+        # layout and would desync from the universe filter's channel_links if the user
+        # flipped them here. Hide them.
+        if adapter_filter_type == int(FilterTypeEnumeration.VFILTER_DIMMER_BRIGHTNESS_MIXIN):
+            set_output_editable = getattr(adapter_widget, "set_output_config_editable", None)
+            if callable(set_output_editable):
+                set_output_editable(False)
+
         dialog = QDialog(self._widget)
         dialog.setWindowTitle(f"Configure adapter: {adapter_relative_id}")
         dialog.setMinimumSize(500, 400)
@@ -293,8 +303,6 @@ def _format_dmx_addresses(addresses: list[int]) -> str:
 
 def _filter_type_display_name(filter_type: int) -> str:
     """Resolve a :class:`FilterTypeEnumeration` value to its member name for the UI."""
-    from model.filter import FilterTypeEnumeration
-
     try:
         return FilterTypeEnumeration(filter_type).name
     except ValueError:
