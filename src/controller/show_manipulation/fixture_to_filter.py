@@ -161,12 +161,19 @@ def _sanitize_name(input_: str | dict | None) -> str:
 def _resolve_channel_default_dmx(channel: FixtureChannel) -> int | None:
     """Resolve a channel's default DMX byte from its OFL template.
 
-    Returns ``None`` when the template is missing or the ``defaultValue`` cannot be parsed
-    into an 8-bit value. Callers decide whether to fall back to a semantic default
-    (white / open / 100%) or drop the channel.
+    Returns ``None`` when the template is missing OR when the OFL JSON does not
+    explicitly set ``defaultValue`` (the Pydantic model's own ``defaultValue = 0``
+    class default would otherwise mask every semantic fallback with a hard-coded
+    zero). Callers decide whether to fall back to a semantic default
+    (white / open / 100% / 50%) or drop the channel.
     """
     template = channel.channel_template if channel is not None else None
     if template is None:
+        return None
+    # ``model_fields_set`` only contains fields that appeared in the parsed JSON, so
+    # an OFL fixture that omits ``defaultValue`` surfaces here as "unset" rather than
+    # falsely claiming a zero default.
+    if "defaultValue" not in template.model_fields_set:
         return None
     raw = template.defaultValue
     if isinstance(raw, int):
@@ -202,10 +209,14 @@ def _resolve_shutter_open_dmx(channel: FixtureChannel) -> int | None:
 def _default_dmx_for_channel(channel: FixtureChannel) -> int | None:
     """Full fallback chain for a single channel's default DMX byte.
 
-    Precedence (per plan): OFL ``defaultValue`` wins. When that is unset or unparsable,
-    colour / shutter / intensity channels fall back to white / open / 100% respectively.
-    Everything else returns ``None`` so the universe terminal is dropped when the
-    corresponding v-filter input is unconnected.
+    Precedence (per plan + follow-up clarifications):
+      1. OFL ``defaultValue`` wins when the JSON explicitly sets it.
+      2. Intensity / colour channels fall back to 255 (100% / full white).
+      3. Pan / Tilt channels fall back to 128 (~50% — centre of their 8-bit range
+         so moving heads stop defaulting to their physical limit).
+      4. Shutter channels fall back to the midpoint of their ``Open`` capability.
+      5. Everything else returns ``None`` so the universe terminal is dropped when
+         the corresponding v-filter input is unconnected.
     """
     explicit = _resolve_channel_default_dmx(channel)
     if explicit is not None:
@@ -214,6 +225,8 @@ def _default_dmx_for_channel(channel: FixtureChannel) -> int | None:
         return 255
     if _has_type(channel, _COLOR_MASK):
         return 255
+    if _has_type(channel, _PAN_TILT_MASK):
+        return 128
     shutter_open = _resolve_shutter_open_dmx(channel)
     if shutter_open is not None:
         return shutter_open
@@ -367,7 +380,19 @@ def build_fixture_filter_graph(
                 upper_default = _default_dmx_for_channel(prev_channel)
                 lower_default = _default_dmx_for_channel(channel)
                 has_default = upper_default is not None and lower_default is not None
-                combined = (upper_default << 8) | lower_default if has_default else None
+                if has_default:
+                    upper_explicit = _resolve_channel_default_dmx(prev_channel)
+                    lower_explicit = _resolve_channel_default_dmx(channel)
+                    if upper_explicit is not None and lower_explicit is not None:
+                        # OFL supplied both halves — honour the per-byte combination.
+                        combined = (upper_default << 8) | lower_default
+                    else:
+                        # At least one half fell back to the 128 semantic default; prefer
+                        # an exact 50% 16-bit midpoint (32768) over ``(128<<8)|128`` which
+                        # is 0.2% off centre.
+                        combined = 32768
+                else:
+                    combined = None
                 dmx_addrs = [
                     addr
                     for addr in (_address_for_channel(fixture, prev_channel), _address_for_channel(fixture, channel))

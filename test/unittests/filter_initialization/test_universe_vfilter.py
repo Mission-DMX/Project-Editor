@@ -358,6 +358,48 @@ class UniverseVFilterStubbedTests(unittest.TestCase):
         self.assertTrue(mixin.channel_links.get("color_in", "").endswith(":value"))
         self.assertNotIn("brightness", mixin.channel_links)
 
+    def test_pan_tilt_fallback_defaults_to_midpoint(self) -> None:
+        """Pan / tilt pairs with no explicit OFL default fall back to 50% (32768 for 16-bit).
+
+        Regression guard against two bugs:
+          * The Pydantic ``defaultValue = 0`` class default used to shadow every
+            semantic fallback with a hardcoded zero. The fix now distinguishes
+            "JSON silent" from "JSON explicit 0" via ``model_fields_set``.
+          * Pan/tilt channels with no OFL default would otherwise park a moving
+            head at its physical limit on show load. 50% keeps the beam centred.
+        """
+        import uuid as uuid_mod
+
+        from model.filter import DataType, FilterTypeEnumeration
+        from model.filters.factory import construct_filter_instance
+        from model.patching.fixture_channel import FixtureChannelType
+
+        scene = _make_scene()
+        stub = _FixtureStub(
+            uuid=uuid_mod.uuid4(),
+            name="MovingHead16",
+            channels=[
+                _ChannelStub("Pan", FixtureChannelType.PAN),
+                _ChannelStub("Pan fine", FixtureChannelType.PAN, is_fine=True),
+                _ChannelStub("Tilt", FixtureChannelType.TILT),
+                _ChannelStub("Tilt fine", FixtureChannelType.TILT, is_fine=True),
+            ],
+        )
+        _register_stub_as_fixture(scene.board_configuration, stub)
+
+        f = construct_filter_instance(
+            scene=scene,
+            filter_type=FilterTypeEnumeration.VFILTER_UNIVERSE,
+            filter_id="v",
+            filter_configurations={"fixture-uuid": str(stub.uuid)},
+        )
+        self.assertEqual(f.in_data_types["pan_0"], DataType.DT_16_BIT)
+        self.assertEqual(f.in_data_types["tilt_0"], DataType.DT_16_BIT)
+        # The stubbed channels have no channel_template (and hence no OFL defaultValue),
+        # so both axes should emit the exact 16-bit midpoint.
+        self.assertEqual(f.default_values["pan_0"], "32768")
+        self.assertEqual(f.default_values["tilt_0"], "32768")
+
     def test_unconnected_channel_without_default_is_dropped(self) -> None:
         """A direct channel without an OFL default must be stripped from the universe filter."""
         import uuid as uuid_mod
