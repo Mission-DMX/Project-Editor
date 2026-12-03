@@ -430,6 +430,7 @@ class UniverseVFilterRealOflTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
+        """Remove the downloaded OFL cache and restore the original working directory."""
         if cls._tmp_cache_dir and os.path.isdir(cls._tmp_cache_dir):
             shutil.rmtree(cls._tmp_cache_dir, ignore_errors=True)
         if _ORIGINAL_CWD and os.getcwd() != _ORIGINAL_CWD:

@@ -9,7 +9,13 @@ from typing import TYPE_CHECKING
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from model.visualizer.dmx.dmx_parser import ColorRole, MovementRole, auto_detect_mapping, parse_pan_tilt_range
+from model.visualizer.dmx.dmx_parser import (
+    ColorRole,
+    MovementRole,
+    auto_detect_mapping,
+    normalise_color_mapping,
+    parse_pan_tilt_range,
+)
 from model.visualizer.stage.so_moving_head import MovingHead
 from model.visualizer.stage.so_par_can import ParCan
 from model.visualizer.stage.so_pixel_fixture import PixelFixture
@@ -1092,7 +1098,11 @@ class StageEditorWidget(QtWidgets.QWidget):
             return
         ch_names = device_data.get("channel_names", [])
         dc = (obj.device_config or {}).get("color", {})
-        mapping = dc.get("mapping") or auto_detect_mapping(ch_names, ColorRole)
+        raw_mapping = dc.get("mapping") or auto_detect_mapping(ch_names, ColorRole)
+        # Colour mapping is a ``{role: list[int]}`` dict; the combo box shows the first
+        # auto-detected channel and the "..." badge below the combo surfaces when
+        # multiple channels (e.g. matrix segments) contribute to the same role.
+        mapping = normalise_color_mapping(raw_mapping)
 
         labels = {
             ColorRole.RED: "Red:",
@@ -1105,14 +1115,18 @@ class StageEditorWidget(QtWidgets.QWidget):
             combo.addItem("(None)", -1)
             for idx, cn in enumerate(ch_names):
                 combo.addItem(f"CH{idx}: {cn}", idx)
-            cur = mapping.get(role.value, -1)
+            offsets = mapping.get(role.value, [])
+            cur = offsets[0] if offsets else -1
             if cur >= 0:
                 for ci in range(1, combo.count()):
                     if combo.itemData(ci) == cur:
                         combo.setCurrentIndex(ci)
                         break
             combo.currentIndexChanged.connect(lambda _idx, r=role: self._on_col_mapping_changed(r))
-            self._col_ch_layout.addRow(labels.get(role, role), combo)
+            label_text = labels.get(role, role)
+            if len(offsets) > 1:
+                label_text = f"{label_text[:-1]} (+{len(offsets) - 1}):"
+            self._col_ch_layout.addRow(label_text, combo)
             self._col_combos[role] = combo
 
     def _rebuild_wheel_combo(self, obj: StageObject) -> None:
@@ -1215,8 +1229,13 @@ class StageEditorWidget(QtWidgets.QWidget):
         if not dc or "color" not in dc:
             return
         combo = self._col_combos.get(role)
-        if combo:
-            dc["color"]["mapping"][role.value] = combo.currentData()
+        if combo is None:
+            return
+        # Combo-driven overrides collapse the role to a single-channel mapping.
+        # Multi-segment aggregation only kicks in when the auto-detection populates
+        # the list and the user has not overridden the role here.
+        selected = combo.currentData()
+        dc["color"]["mapping"][role.value] = [selected] if selected >= 0 else []
         self._refresh_locks()
         self._emit_changed()
 

@@ -104,55 +104,100 @@ def _primary(raw_name: str) -> str:
     return raw_name.split("___", maxsplit=1)[0].strip().lower().replace(" ", "_")
 
 
-def auto_detect_mapping(channel_names: list[str], roles: type[MovementRole | ColorRole]) -> dict[str, int]:
-    """Return a {role: channel_offset} dict, -1 where no match was found.
+def auto_detect_mapping(
+    channel_names: list[str],
+    roles: type[MovementRole | ColorRole],
+) -> dict[str, int] | dict[str, list[int]]:
+    """Return the detected channel offsets per role.
 
-    ``roles`` is one of the role enum classes; only channels matching that class are detected.
-    The returned mapping (like every mapping dict stored in a ``device_config``) uses plain
-    ``str`` keys (``role.value``) so it survives ruamel.yaml serialization. Read persisted
-    mappings with ``role.value`` to keep that boundary explicit.
+    For :class:`MovementRole` the return shape is ``{role: int}`` (one axis = one
+    channel; last match wins when multiple candidates compete).
+
+    For :class:`ColorRole` the return shape is ``{role: list[int]}``. Every colour
+    channel matching a role is appended to the list so multi-segment fixtures (e.g.
+    the Varytec Hero Wash 640fx with its three ``RedSegment``/``GreenSegment``/
+    ``BlueSegment``/``WhiteSegment`` triples) contribute to the beam colour
+    together instead of only the last segment winning. ``WhiteSegmentN`` now matches
+    the WHITE role via substring, mirroring the RGB branches — but "warm white" /
+    "cold white" variants are routed through the pixel-level ``ww`` / ``cw``
+    handling in :mod:`view.visualizer.visualizer_widget`, so the colour-level WHITE
+    branch skips them to avoid double-counting.
+
+    ``ruamel.yaml`` cannot represent :class:`StrEnum` members, so the returned
+    dict uses plain ``str`` keys (``role.value``).
     """
-    mapping = dict.fromkeys(roles, -1)
+    if roles is ColorRole:
+        return _auto_detect_color_mapping(channel_names)
+    return _auto_detect_movement_mapping(channel_names)
 
+
+def _auto_detect_movement_mapping(channel_names: list[str]) -> dict[str, int]:
+    mapping: dict[MovementRole, int] = dict.fromkeys(MovementRole, -1)
     for i, raw_name in enumerate(channel_names):
         p = _primary(raw_name)
 
         # Pan
-        if (p == MovementRole.PAN_FINE or ("pan" in p and "fine" in p)) and MovementRole.PAN_FINE in roles:
+        if p == MovementRole.PAN_FINE or ("pan" in p and "fine" in p):
             mapping[MovementRole.PAN_FINE] = i
-        elif ("pan" in p and "speed" not in p and "tilt" not in p) and MovementRole.PAN_COARSE in roles:
+        elif "pan" in p and "speed" not in p and "tilt" not in p:
             mapping[MovementRole.PAN_COARSE] = i
 
         # Tilt
         if p == MovementRole.TILT_FINE or ("tilt" in p and "fine" in p):
-            if MovementRole.TILT_FINE in roles:
-                mapping[MovementRole.TILT_FINE] = i
-        elif ("tilt" in p and "speed" not in p and "pan" not in p) and MovementRole.TILT_COARSE in roles:
+            mapping[MovementRole.TILT_FINE] = i
+        elif "tilt" in p and "speed" not in p and "pan" not in p:
             mapping[MovementRole.TILT_COARSE] = i
 
         # Dimmer / speed
-        if p in (MovementRole.DIMMER, "intensity") and MovementRole.DIMMER in roles:
+        if p in (MovementRole.DIMMER, "intensity"):
             mapping[MovementRole.DIMMER] = i
-        if "speed" in p and ("pan" in p or "tilt" in p) and MovementRole.PAN_TILT_SPEED in roles:
+        if "speed" in p and ("pan" in p or "tilt" in p):
             mapping[MovementRole.PAN_TILT_SPEED] = i
 
-        # Colors
-        if "red" in p and ColorRole.RED in roles:
-            mapping[ColorRole.RED] = i
-        if "green" in p and ColorRole.GREEN in roles:
-            mapping[ColorRole.GREEN] = i
-        if "blue" in p and ColorRole.BLUE in roles:
-            mapping[ColorRole.BLUE] = i
-        if p == ColorRole.WHITE and ColorRole.WHITE in roles:
-            mapping[ColorRole.WHITE] = i
-        if "amber" in p and ColorRole.AMBER in roles:
-            mapping[ColorRole.AMBER] = i
-        # UV / ultraviolet — match on the primary token to avoid catching "cover".
-        if (p == "uv" or p == "ultraviolet") and ColorRole.UV in roles:
-            mapping[ColorRole.UV] = i
+    return {role.value: offset for role, offset in mapping.items()}
 
-    # ruamel.yaml cannot represent StrEnum members, so normalize keys to plain strings.
-    return {str(role): offset for role, offset in mapping.items()}
+
+def _auto_detect_color_mapping(channel_names: list[str]) -> dict[str, list[int]]:
+    mapping: dict[ColorRole, list[int]] = {role: [] for role in ColorRole}
+    for i, raw_name in enumerate(channel_names):
+        p = _primary(raw_name)
+
+        if "red" in p:
+            mapping[ColorRole.RED].append(i)
+        if "green" in p:
+            mapping[ColorRole.GREEN].append(i)
+        if "blue" in p:
+            mapping[ColorRole.BLUE].append(i)
+        # "warm white" / "cold white" / "cool white" are consumed by the pixel-level
+        # ww/cw roles in ``_classify_pixel_channel``; treating them here as plain
+        # white would double-count the LED's contribution for pixel fixtures.
+        if "white" in p and not any(prefix in p for prefix in ("warm", "cold", "cool")):
+            mapping[ColorRole.WHITE].append(i)
+        if "amber" in p:
+            mapping[ColorRole.AMBER].append(i)
+        # UV stays strict so a channel called "cover" or "colour" cannot claim the UV role.
+        if p in {"uv", "ultraviolet"}:
+            mapping[ColorRole.UV].append(i)
+
+    return {role.value: offsets for role, offsets in mapping.items()}
+
+
+def normalise_color_mapping(mapping: dict[str, object]) -> dict[str, list[int]]:
+    """Coerce a stored colour mapping to the ``{role: list[int]}`` shape.
+
+    Older ``device_config`` files store colour mappings as ``{role: int}`` (a single
+    offset per role, or ``-1`` when unmapped). This helper normalises both the legacy
+    int form and the new list form into a uniform list, dropping negative sentinels.
+    """
+    result: dict[str, list[int]] = {}
+    for role, value in mapping.items():
+        if isinstance(value, list):
+            result[role] = [int(v) for v in value if int(v) >= 0]
+        elif isinstance(value, int):
+            result[role] = [value] if value >= 0 else []
+        else:
+            result[role] = []
+    return result
 
 
 def parse_pan_tilt_range(value: object) -> tuple[float, float, float, float]:
@@ -339,24 +384,36 @@ class DmxParser(QtCore.QObject):
         CX60 Hex — which carries dedicated amber and UV LEDs on top of RGBW —
         produces the correct blended colour when those channels are driven.
 
+        For multi-segment fixtures (e.g. three ``RedSegmentN`` channels) each
+        segment's reading contributes to the same colour role; the average of
+        the mapped channels drives the base colour so a single segment at full
+        brightness does not shadow the other two at zero.
+
         Accepts both :class:`MovingHead` and :class:`ParCan` because the DMX
         colour pipeline is identical for the two fixture classes — only the
         downstream ``update_beam_state`` / ``lense_colors`` implementations
         differ, and both are duck-typed here.
         """
         start = cfg.get("start_channel", 0)
-        m = cfg.get("mapping", {})
+        normalised_mapping = normalise_color_mapping(cfg.get("mapping", {}))
 
-        def rd(role: ColorRole) -> int | None:
-            off = m.get(role.value, -1)
-            if off < 0 or not (0 <= start + off < 512):
+        def read_average(role: ColorRole) -> int | None:
+            offsets = normalised_mapping.get(role.value, [])
+            total = 0
+            count = 0
+            for off in offsets:
+                if not (0 <= start + off < 512):
+                    continue
+                total += int(raw[start + off])
+                count += 1
+            if count == 0:
                 return None
-            return int(raw[start + off])
+            return total // count
 
         r_total = g_total = b_total = 0.0
         any_mapped = False
         for role, base in _COLOR_ROLE_BASES.items():
-            v = rd(role)
+            v = read_average(role)
             if v is None:
                 continue
             any_mapped = True

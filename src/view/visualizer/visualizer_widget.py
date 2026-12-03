@@ -124,7 +124,9 @@ def _build_color_section(device: UsedFixture) -> dict[str, Any] | None:
     col_mapping = auto_detect_mapping(ch_names, ColorRole)
     wheel_configs = extract_wheel_configs(device)
 
-    has_direct = any(col_mapping.get(role, -1) >= 0 for role in ("red", "green", "blue", "white", "amber", "uv"))
+    # Colour mapping is now ``{role: list[int]}``; a non-empty list for any colour role
+    # means the fixture contributes to the beam colour directly rather than via a wheel.
+    has_direct = any(col_mapping.get(role) for role in ("red", "green", "blue", "white", "amber", "uv"))
     if not has_direct and not wheel_configs:
         return None
 
