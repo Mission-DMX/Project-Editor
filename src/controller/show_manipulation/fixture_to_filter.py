@@ -6,17 +6,17 @@ from dataclasses import dataclass, field
 from logging import getLogger
 from typing import TYPE_CHECKING, Union
 
-from model import Filter
 from model.filter import DataType, FilterTypeEnumeration
 from model.filters.factory import construct_filter_instance
-from model.ofl.fixture import ColorSupport, UsedFixture
 from model.ofl.ofl_fixture import CapabilityType
-from model.patching.fixture_channel import FixtureChannel, FixtureChannelType
-from model.scene import FilterPage
+from model.patching.fixture_channel import FixtureChannelType
 from model.virtual_filters.range_adapters import DimmerGlobalBrightnessMixinVFilter
 
 if TYPE_CHECKING:
-    from model import Scene
+    from model import Filter, Scene
+    from model.ofl.fixture import ColorSupport, UsedFixture
+    from model.patching.fixture_channel import FixtureChannel
+    from model.scene import FilterPage
 
 logger = getLogger(__name__)
 
@@ -35,11 +35,38 @@ _COLOR_MASK = (
 
 
 @dataclass
+class AdapterInfo:
+    """Describes one auxiliary adapter attached to the generated graph.
+
+    ``relative_id`` is the adapter's identifier within a given fixture plan, stable across
+    different v-filter instance prefixes (e.g. ``"dimmer_0"``, ``"color_0"``). It keys the
+    adapter config overrides stored on :class:`UniverseVFilter`.
+
+    ``filter_type`` is the OFL / fish filter type (needed for the config widget lookup).
+    ``configurable`` indicates whether the adapter has a user-exposed settings widget; the
+    v-filter config dialog adds a Configure/Reset button for adapters where this is True.
+
+    ``dmx_addresses`` is the 1-indexed list of DMX channels the adapter drives.
+    """
+
+    relative_id: str
+    filter_type: int
+    configurable: bool
+    dmx_addresses: list[int] = field(default_factory=list)
+
+
+@dataclass
 class VirtualInputSpec:
     """Describes one v-filter input port and how it wires into the generated graph.
 
     A spec maps a single virtual-filter input port name onto the real filter + port that
     should receive the v-filter's connected source (or an injected default constant).
+
+    ``target_adapter_handles_defaults`` flips the unconnected-input strategy: when True,
+    the v-filter leaves the port unconnected instead of injecting a constant, trusting the
+    downstream adapter's own fallback (e.g. :class:`DimmerGlobalBrightnessMixinVFilter`
+    materialises a :attr:`FILTER_TYPE_MAIN_BRIGHTNESS` filter for its unconnected
+    ``input`` port).
 
     ``universe_channels_if_dropped`` and ``aux_filters_if_dropped`` are the ids that must
     be cleaned out of the generated graph if the input is both unconnected and has no
@@ -52,6 +79,9 @@ class VirtualInputSpec:
     default_payload: str | None
     target_filter_id: str
     target_port: str
+    adapter_relative_id: str | None = None
+    dmx_addresses: list[int] = field(default_factory=list)
+    delegate_default_to_adapter: bool = False
     universe_channels_if_dropped: list[str] = field(default_factory=list)
     aux_filters_if_dropped: list[str] = field(default_factory=list)
 
@@ -71,6 +101,7 @@ class FixtureFilterGraph:
     universe_filter: Filter
     auxiliary_filters: list[Filter]
     virtual_inputs: list[VirtualInputSpec]
+    adapters: list[AdapterInfo] = field(default_factory=list)
 
     def all_filters(self) -> list[Filter]:
         """Return every generated filter in creation order."""
@@ -189,10 +220,38 @@ def _default_dmx_for_channel(channel: FixtureChannel) -> int | None:
     return None
 
 
+def _apply_adapter_overrides(
+    adapter_configs: dict[str, dict[str, str]] | None,
+    relative_id: str,
+    target_filter: Filter,
+) -> None:
+    """Merge the caller-supplied overrides for ``relative_id`` into ``target_filter``.
+
+    Called at adapter construction time so that overrides are visible when the adapter's
+    own ``_rebuild_io`` / ``deserialize`` runs — e.g. the dimmer mixin's input port data
+    types depend on ``input_method`` / ``input_method_mixin``.
+    """
+    if not adapter_configs:
+        return
+    overrides = adapter_configs.get(relative_id)
+    if not overrides:
+        return
+    target_filter.filter_configurations.update(overrides)
+
+
+def _address_for_channel(fixture: UsedFixture, channel: FixtureChannel) -> int | None:
+    """Return the 1-indexed DMX address of ``channel`` within its fixture, or None."""
+    for i in range(fixture.channel_length):
+        if fixture.get_fixture_channel(i) is channel:
+            return fixture.start_index + i + 1
+    return None
+
+
 def build_fixture_filter_graph(
     fixture: UsedFixture,
     scene: Scene,
     filter_id_prefix: str,
+    adapter_configs: dict[str, dict[str, str]] | None = None,
 ) -> FixtureFilterGraph:
     """Build the universe-output + adapter graph for a single fixture.
 
@@ -205,6 +264,11 @@ def build_fixture_filter_graph(
     ``filter_id_prefix`` scopes every generated filter id so multiple graphs for the
     same fixture coexist in one scene without colliding. Positions are left at
     ``(0, 0)`` — callers that need editor layout apply positions afterwards.
+
+    ``adapter_configs`` is keyed by the per-adapter relative id (e.g. ``"dimmer_0"``,
+    ``"color_0__mixin"``); each inner dict is merged into the generated adapter's
+    ``filter_configurations`` before the adapter's ``_rebuild_io`` fires, so any config
+    the adapter would otherwise get from its default ``setdefault`` chain is pre-empted.
     """
     universe_configs: dict[str, str] = {"universe": str(fixture.parent_universe)}
     for index in range(fixture.channel_length):
@@ -226,15 +290,13 @@ def build_fixture_filter_graph(
 
     auxiliary_filters: list[Filter] = []
     virtual_inputs: list[VirtualInputSpec] = []
-    color_adapter_filters: list[Filter] = []
-    color_adapter_universe_channels: list[list[str]] = []
+    adapters: list[AdapterInfo] = []
+    color_adapter_filters: list[tuple[Filter, str, list[int]]] = []  # (filter, relative_id, dmx_addrs)
     global_dimmer_found = False
-    adapter_counter = 0
     pan_counter = 0
     tilt_counter = 0
     color_counter = 0
     dimmer_counter = 0
-    direct_counter = 0
 
     direct_universe_channels: set[str] = {
         key for key in universe_configs if key != "universe"
@@ -277,21 +339,6 @@ def build_fixture_filter_graph(
             is_dimmer = _has_type(channel, FixtureChannelType.INTENSITY) and not _is_fine(channel)
 
             if is_pan_tilt_fine:
-                adapter_id = _sanitize_name(f"{filter_id_prefix}pos2channel_{adapter_counter}")
-                split_filter = construct_filter_instance(
-                    scene=scene,
-                    filter_id=adapter_id,
-                    filter_type=FilterTypeEnumeration.FILTER_ADAPTER_16BIT_TO_DUAL_8BIT,
-                    pos=(0, 0),
-                )
-                auxiliary_filters.append(split_filter)
-                prev_sanitized = _sanitize_name(prev_channel.name)
-                this_sanitized = _sanitize_name(channel.name)
-                universe_filter.channel_links[prev_sanitized] = f"{adapter_id}:value_upper"
-                universe_filter.channel_links[this_sanitized] = f"{adapter_id}:value_lower"
-                direct_universe_channels.discard(prev_sanitized)
-                direct_universe_channels.discard(this_sanitized)
-
                 is_pan = bool(prev_channel.type & FixtureChannelType.PAN)
                 axis_label = "pan" if is_pan else "tilt"
                 if is_pan:
@@ -300,25 +347,54 @@ def build_fixture_filter_graph(
                 else:
                     axis_index = tilt_counter
                     tilt_counter += 1
+                relative_id = f"{axis_label}_{axis_index}"
+                adapter_id = _sanitize_name(f"{filter_id_prefix}{relative_id}")
+                split_filter = construct_filter_instance(
+                    scene=scene,
+                    filter_id=adapter_id,
+                    filter_type=FilterTypeEnumeration.FILTER_ADAPTER_16BIT_TO_DUAL_8BIT,
+                    pos=(0, 0),
+                )
+                _apply_adapter_overrides(adapter_configs, relative_id, split_filter)
+                auxiliary_filters.append(split_filter)
+                prev_sanitized = _sanitize_name(prev_channel.name)
+                this_sanitized = _sanitize_name(channel.name)
+                universe_filter.channel_links[prev_sanitized] = f"{adapter_id}:value_upper"
+                universe_filter.channel_links[this_sanitized] = f"{adapter_id}:value_lower"
+                direct_universe_channels.discard(prev_sanitized)
+                direct_universe_channels.discard(this_sanitized)
 
                 upper_default = _default_dmx_for_channel(prev_channel)
                 lower_default = _default_dmx_for_channel(channel)
                 has_default = upper_default is not None and lower_default is not None
                 combined = (upper_default << 8) | lower_default if has_default else None
+                dmx_addrs = [
+                    addr
+                    for addr in (_address_for_channel(fixture, prev_channel), _address_for_channel(fixture, channel))
+                    if addr is not None
+                ]
+                adapters.append(AdapterInfo(
+                    relative_id=relative_id,
+                    filter_type=int(FilterTypeEnumeration.FILTER_ADAPTER_16BIT_TO_DUAL_8BIT),
+                    configurable=False,
+                    dmx_addresses=dmx_addrs,
+                ))
                 virtual_inputs.append(VirtualInputSpec(
-                    name=f"{axis_label}_{axis_index}",
+                    name=relative_id,
                     data_type=DataType.DT_16_BIT,
                     has_default=has_default,
                     default_payload=str(combined) if combined is not None else None,
                     target_filter_id=adapter_id,
                     target_port="value",
+                    adapter_relative_id=relative_id,
+                    dmx_addresses=dmx_addrs,
                     universe_channels_if_dropped=[prev_sanitized, this_sanitized],
                     aux_filters_if_dropped=[adapter_id],
                 ))
-                adapter_counter += 1
             elif is_rgb_start:
+                relative_id = f"color_{color_counter}"
                 if has_adjacent_white:
-                    adapter_id = _sanitize_name(f"{filter_id_prefix}color2rgbw_{adapter_counter}")
+                    adapter_id = _sanitize_name(f"{filter_id_prefix}{relative_id}__rgbw")
                     adapter_filter = construct_filter_instance(
                         scene=scene,
                         filter_id=adapter_id,
@@ -326,8 +402,9 @@ def build_fixture_filter_graph(
                         pos=(0, 0),
                     )
                     channel_ports = [("r", channel), ("g", next1), ("b", next2), ("w", next3)]
+                    adapter_type = int(FilterTypeEnumeration.FILTER_ADAPTER_COLOR_TO_RGBW)
                 else:
-                    adapter_id = _sanitize_name(f"{filter_id_prefix}color2rgb_{adapter_counter}")
+                    adapter_id = _sanitize_name(f"{filter_id_prefix}{relative_id}__rgb")
                     adapter_filter = construct_filter_instance(
                         scene=scene,
                         filter_id=adapter_id,
@@ -335,36 +412,62 @@ def build_fixture_filter_graph(
                         pos=(0, 0),
                     )
                     channel_ports = [("r", channel), ("g", next1), ("b", next2)]
+                    adapter_type = int(FilterTypeEnumeration.FILTER_ADAPTER_COLOR_TO_RGB)
 
+                _apply_adapter_overrides(adapter_configs, relative_id, adapter_filter)
                 auxiliary_filters.append(adapter_filter)
-                color_adapter_filters.append(adapter_filter)
                 affected_universe_channels: list[str] = []
+                dmx_addrs = []
                 for port, ch in channel_ports:
                     sanitized = _sanitize_name(ch.name)
                     universe_filter.channel_links[sanitized] = f"{adapter_id}:{port}"
                     direct_universe_channels.discard(sanitized)
                     affected_universe_channels.append(sanitized)
-                color_adapter_universe_channels.append(affected_universe_channels)
-
+                    addr = _address_for_channel(fixture, ch)
+                    if addr is not None:
+                        dmx_addrs.append(addr)
+                color_adapter_filters.append((adapter_filter, relative_id, dmx_addrs))
+                adapters.append(AdapterInfo(
+                    relative_id=relative_id,
+                    filter_type=adapter_type,
+                    configurable=False,
+                    dmx_addresses=dmx_addrs,
+                ))
                 virtual_inputs.append(VirtualInputSpec(
-                    name=f"color_{color_counter}",
+                    name=relative_id,
                     data_type=DataType.DT_COLOR,
                     has_default=True,
                     default_payload="0.0,0.0,1.0",
                     target_filter_id=adapter_id,
                     target_port="value",
+                    adapter_relative_id=relative_id,
+                    dmx_addresses=dmx_addrs,
                     universe_channels_if_dropped=affected_universe_channels,
                     aux_filters_if_dropped=[adapter_id],
                 ))
                 color_counter += 1
-                adapter_counter += 1
             elif is_dimmer:
-                dimmer_id = _sanitize_name(f"{filter_id_prefix}dimmer_{dimmer_counter}")
+                relative_id = f"dimmer_{dimmer_counter}"
+                dimmer_id = _sanitize_name(f"{filter_id_prefix}{relative_id}")
                 dimmer_mixin = DimmerGlobalBrightnessMixinVFilter(
                     scene=scene,
                     filter_id=dimmer_id,
                     pos=(0, 0),
                 )
+                # Fixture-structural output flags: whether to expose an 8-bit or 16-bit output
+                # is determined by the presence of a fine-intensity channel, not by user
+                # preference. Apply these before any overrides so the user-visible dialog
+                # cannot accidentally break the splitter wiring below.
+                if double_channel_dimmer_required:
+                    dimmer_mixin.filter_configurations["has_16bit_output"] = "true"
+                    dimmer_mixin.filter_configurations["has_8bit_output"] = "false"
+                else:
+                    dimmer_mixin.filter_configurations["has_16bit_output"] = "false"
+                    dimmer_mixin.filter_configurations["has_8bit_output"] = "true"
+                _apply_adapter_overrides(adapter_configs, relative_id, dimmer_mixin)
+                # Re-pin the output flags so an unexpected override cannot land us in a
+                # state where the resolver cannot find the output port we wired to the
+                # universe filter below.
                 if double_channel_dimmer_required:
                     dimmer_mixin.filter_configurations["has_16bit_output"] = "true"
                     dimmer_mixin.filter_configurations["has_8bit_output"] = "false"
@@ -378,8 +481,12 @@ def build_fixture_filter_graph(
                 this_sanitized = _sanitize_name(channel.name)
                 aux_drops: list[str] = [dimmer_id]
                 univ_drops: list[str] = [this_sanitized]
+                dmx_addrs = []
+                addr = _address_for_channel(fixture, channel)
+                if addr is not None:
+                    dmx_addrs.append(addr)
                 if double_channel_dimmer_required:
-                    splitter_id = _sanitize_name(f"{filter_id_prefix}dimmer2byte_{dimmer_counter}")
+                    splitter_id = _sanitize_name(f"{filter_id_prefix}{relative_id}__splitter")
                     splitter = construct_filter_instance(
                         scene=scene,
                         filter_id=splitter_id,
@@ -396,20 +503,37 @@ def build_fixture_filter_graph(
                         universe_filter.channel_links[fc_sanitized] = f"{splitter_id}:value_lower"
                         direct_universe_channels.discard(fc_sanitized)
                         univ_drops.append(fc_sanitized)
+                        fine_addr = _address_for_channel(fixture, fc)
+                        if fine_addr is not None:
+                            dmx_addrs.append(fine_addr)
                 else:
                     universe_filter.channel_links[this_sanitized] = f"{dimmer_id}:dimmer_out8b"
                     direct_universe_channels.discard(this_sanitized)
 
-                virtual_inputs.append(VirtualInputSpec(
-                    name=f"dimmer_{dimmer_counter}",
-                    data_type=DataType.DT_8_BIT,
-                    has_default=True,
-                    default_payload=str(_default_dmx_for_channel(channel) or 255),
-                    target_filter_id=dimmer_id,
-                    target_port="input",
-                    universe_channels_if_dropped=univ_drops,
-                    aux_filters_if_dropped=aux_drops,
+                adapters.append(AdapterInfo(
+                    relative_id=relative_id,
+                    filter_type=int(FilterTypeEnumeration.VFILTER_DIMMER_BRIGHTNESS_MIXIN),
+                    configurable=True,
+                    dmx_addresses=dmx_addrs,
                 ))
+                # Expose every dimmer-mixin input individually. Data types come from the
+                # mixin's rebuilt I/O, which already reflects any ``adapter_configs``
+                # overrides (``input_method`` / ``input_method_mixin``).
+                for port_name, port_dt in dimmer_mixin.in_data_types.items():
+                    spec_name = relative_id if port_name == "input" else f"{relative_id}_{port_name}"
+                    virtual_inputs.append(VirtualInputSpec(
+                        name=spec_name,
+                        data_type=port_dt,
+                        has_default=False,
+                        default_payload=None,
+                        target_filter_id=dimmer_id,
+                        target_port=port_name,
+                        adapter_relative_id=relative_id,
+                        dmx_addresses=dmx_addrs,
+                        delegate_default_to_adapter=True,
+                        universe_channels_if_dropped=univ_drops,
+                        aux_filters_if_dropped=aux_drops,
+                    ))
                 dimmer_counter += 1
         except IndexError:
             continue
@@ -418,22 +542,44 @@ def build_fixture_filter_graph(
         not global_dimmer_found
         and str(scene.board_configuration.ui_hints.get("color-mixin-auto-add-disabled")).lower() != "true"
     ):
-        for color_input_filter, affected_channels in zip(color_adapter_filters, color_adapter_universe_channels):
+        for color_input_filter, color_relative_id, color_dmx_addrs in color_adapter_filters:
+            mixin_relative_id = f"{color_relative_id}__brightness"
             brightness_mixin_filter = construct_filter_instance(
                 scene=scene,
                 filter_type=FilterTypeEnumeration.VFILTER_COLOR_GLOBAL_BRIGHTNESS_MIXIN,
                 filter_id=color_input_filter.filter_id + "__brightness_mixin",
                 pos=(0, 0),
             )
+            _apply_adapter_overrides(adapter_configs, mixin_relative_id, brightness_mixin_filter)
             auxiliary_filters.append(brightness_mixin_filter)
             color_input_filter.channel_links["value"] = brightness_mixin_filter.filter_id + ":out"
-            # Redirect the matching virtual input to the mixin's ``color_in`` and widen
-            # the drop set to include the mixin so the cleanup pass can remove it too.
+            adapters.append(AdapterInfo(
+                relative_id=mixin_relative_id,
+                filter_type=int(FilterTypeEnumeration.VFILTER_COLOR_GLOBAL_BRIGHTNESS_MIXIN),
+                configurable=False,
+                dmx_addresses=color_dmx_addrs,
+            ))
+            # Redirect the existing colour spec from ``adapter:value`` to ``mixin:color_in``
+            # (keeps the white-on-unconnected injection per the colour-conflict resolution)
+            # and add a sibling spec for the mixin's brightness port (adapter-handled).
             for vi in virtual_inputs:
                 if vi.target_filter_id == color_input_filter.filter_id and vi.target_port == "value":
                     vi.target_filter_id = brightness_mixin_filter.filter_id
                     vi.target_port = "color_in"
                     vi.aux_filters_if_dropped.append(brightness_mixin_filter.filter_id)
+                    virtual_inputs.append(VirtualInputSpec(
+                        name=f"{vi.name}_brightness",
+                        data_type=DataType.DT_8_BIT,
+                        has_default=False,
+                        default_payload=None,
+                        target_filter_id=brightness_mixin_filter.filter_id,
+                        target_port="brightness",
+                        adapter_relative_id=mixin_relative_id,
+                        dmx_addresses=list(color_dmx_addrs),
+                        delegate_default_to_adapter=True,
+                        universe_channels_if_dropped=list(vi.universe_channels_if_dropped),
+                        aux_filters_if_dropped=list(vi.aux_filters_if_dropped),
+                    ))
                     break
 
     # Direct 8-bit channels — anything the adapter pass did not consume. The universe
@@ -446,6 +592,7 @@ def build_fixture_filter_graph(
         if sanitized not in direct_universe_channels:
             continue
         default_dmx = _default_dmx_for_channel(channel)
+        addr = _address_for_channel(fixture, channel)
         virtual_inputs.append(VirtualInputSpec(
             name=sanitized,
             data_type=DataType.DT_8_BIT,
@@ -453,23 +600,24 @@ def build_fixture_filter_graph(
             default_payload=str(default_dmx) if default_dmx is not None else None,
             target_filter_id=universe_filter.filter_id,
             target_port=sanitized,
+            dmx_addresses=[addr] if addr is not None else [],
             universe_channels_if_dropped=[sanitized],
             aux_filters_if_dropped=[],
         ))
-        direct_counter += 1
         direct_universe_channels.discard(sanitized)
 
     return FixtureFilterGraph(
         universe_filter=universe_filter,
         auxiliary_filters=auxiliary_filters,
         virtual_inputs=virtual_inputs,
+        adapters=adapters,
     )
 
 
 def place_fixture_filters_in_scene(
     fixture: UsedFixture | tuple[UsedFixture, ColorSupport],
     filter_page: FilterPage,
-    output_map: dict[Union[ColorSupport, str], str] | None = None,
+    output_map: dict[Union[ColorSupport, str], str] | None = None,  # noqa: ARG001 preserved for backward compatibility
 ) -> bool:
     """Generate fixture control filters from a given fixture.
 
@@ -529,7 +677,7 @@ def place_fixture_filters_in_scene(
         scene.append_filter(filter_)
         filter_page.filters.append(filter_)
 
-    _apply_editor_layout(graph, fixture, avg_x, max_y, name)
+    _apply_editor_layout(graph, fixture, avg_x, max_y)
     return True
 
 
@@ -550,7 +698,6 @@ def _apply_editor_layout(
     fixture: UsedFixture,
     base_x: float,
     base_y: float,
-    display_name: str,
 ) -> None:
     """Spread the generated filters vertically so the editor node graph is readable.
 

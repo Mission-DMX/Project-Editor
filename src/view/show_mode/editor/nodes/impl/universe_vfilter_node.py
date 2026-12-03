@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from typing import override
+from typing import TYPE_CHECKING, override
 
-from model import Filter, Scene
 from model.filter import DataType, FilterTypeEnumeration
 from model.virtual_filters.universe_vfilter import UniverseVFilter
 from view.show_mode.editor.nodes.base.filternode import FilterNode
+
+if TYPE_CHECKING:
+    from model import Filter, Scene
 
 
 class UniverseVFilterNode(FilterNode):

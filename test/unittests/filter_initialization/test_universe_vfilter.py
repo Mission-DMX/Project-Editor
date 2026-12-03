@@ -179,7 +179,7 @@ class UniverseVFilterStubbedTests(unittest.TestCase):
         self.assertEqual(produced, [])
 
     def test_drgbw_input_signature(self) -> None:
-        """A DRGBW fixture yields exactly one colour input + one dimmer input."""
+        """DRGBW fixture exposes a colour input plus every dimmer-mixin port individually."""
         import uuid as uuid_mod
 
         from model.filter import DataType, FilterTypeEnumeration
@@ -195,15 +195,22 @@ class UniverseVFilterStubbedTests(unittest.TestCase):
             filter_id="v",
             filter_configurations={"fixture-uuid": str(stub_uuid)},
         )
-        self.assertEqual(set(f.in_data_types.keys()), {"color_0", "dimmer_0"})
+        # Dimmer mixin exposes input (16-bit by default), mixin (8-bit), offset (float).
+        self.assertEqual(
+            set(f.in_data_types.keys()),
+            {"color_0", "dimmer_0", "dimmer_0_mixin", "dimmer_0_offset"},
+        )
         self.assertEqual(f.in_data_types["color_0"], DataType.DT_COLOR)
-        self.assertEqual(f.in_data_types["dimmer_0"], DataType.DT_8_BIT)
-        # Semantic defaults: white colour, 100% dimmer.
+        self.assertEqual(f.in_data_types["dimmer_0"], DataType.DT_16_BIT)
+        self.assertEqual(f.in_data_types["dimmer_0_mixin"], DataType.DT_8_BIT)
+        self.assertEqual(f.in_data_types["dimmer_0_offset"], DataType.DT_DOUBLE)
+        # White colour default survives; dimmer ports delegate to adapter, so no defaults.
         self.assertEqual(f.default_values["color_0"], "0.0,0.0,1.0")
-        self.assertEqual(f.default_values["dimmer_0"], "255")
+        self.assertNotIn("dimmer_0", f.default_values)
+        self.assertNotIn("dimmer_0_mixin", f.default_values)
 
-    def test_drgbw_unconnected_inputs_inject_constants(self) -> None:
-        """Unconnected colour and dimmer inputs must produce default constants."""
+    def test_drgbw_unconnected_inputs_inject_only_colour_default(self) -> None:
+        """Only the colour input materialises a default constant; dimmer ports are left unconnected."""
         import uuid as uuid_mod
 
         from model.filter import FilterTypeEnumeration
@@ -225,14 +232,52 @@ class UniverseVFilterStubbedTests(unittest.TestCase):
 
         self.assertIn(int(FilterTypeEnumeration.FILTER_UNIVERSE_OUTPUT), types)
         self.assertIn(int(FilterTypeEnumeration.FILTER_ADAPTER_COLOR_TO_RGBW), types)
-        # One default constant per unconnected input (color + dimmer) plus the
-        # implicit colour-brightness mixin is itself a v-filter, not a constant.
+        self.assertIn(int(FilterTypeEnumeration.VFILTER_DIMMER_BRIGHTNESS_MIXIN), types)
+
+        # White constant is emitted because colour inputs always default to white.
         constant_color = [p for p in produced if int(p.filter_type) == int(FilterTypeEnumeration.FILTER_CONSTANT_COLOR)]
-        constant_8bit = [p for p in produced if int(p.filter_type) == int(FilterTypeEnumeration.FILTER_CONSTANT_8BIT)]
         self.assertEqual(len(constant_color), 1)
-        self.assertEqual(len(constant_8bit), 1)
         self.assertEqual(constant_color[0].initial_parameters["value"], "0.0,0.0,1.0")
-        self.assertEqual(constant_8bit[0].initial_parameters["value"], "255")
+
+        # Dimmer mixin's ports are adapter-handled, so no 8/16-bit constant is injected
+        # on their behalf by the v-filter (fixing the 16-bit-to-float type mismatch).
+        dimmer_mixin = next(
+            p for p in produced if int(p.filter_type) == int(FilterTypeEnumeration.VFILTER_DIMMER_BRIGHTNESS_MIXIN)
+        )
+        self.assertNotIn("input", dimmer_mixin.channel_links)
+        self.assertNotIn("mixin", dimmer_mixin.channel_links)
+        self.assertNotIn("offset", dimmer_mixin.channel_links)
+
+    def test_adapter_configs_round_trip_and_reset(self) -> None:
+        """Setting adapter overrides via the v-filter must reshape the mixin's input types."""
+        import uuid as uuid_mod
+
+        from model.filter import DataType, FilterTypeEnumeration
+        from model.filters.factory import construct_filter_instance
+
+        scene = _make_scene()
+        stub_uuid = uuid_mod.uuid4()
+        _register_stub_as_fixture(scene.board_configuration, _make_drgbw_stub(stub_uuid))
+
+        f = construct_filter_instance(
+            scene=scene,
+            filter_type=FilterTypeEnumeration.VFILTER_UNIVERSE,
+            filter_id="v",
+            filter_configurations={"fixture-uuid": str(stub_uuid)},
+        )
+        self.assertEqual(f.in_data_types["dimmer_0"], DataType.DT_16_BIT)
+
+        # Override input_method on the dimmer_0 mixin — the dimmer_0 spec's data type
+        # must flip to 8-bit, mirroring the mixin's reshaped signature.
+        f.set_adapter_configs("dimmer_0", {"input_method": "8bit"})
+        self.assertEqual(f.in_data_types["dimmer_0"], DataType.DT_8_BIT)
+        stored = f.get_adapter_configs("dimmer_0")
+        self.assertEqual(stored, {"input_method": "8bit"})
+
+        # Reset drops the override and the data type reverts to the builder default.
+        f.reset_adapter_configs("dimmer_0")
+        self.assertEqual(f.in_data_types["dimmer_0"], DataType.DT_16_BIT)
+        self.assertEqual(f.get_adapter_configs("dimmer_0"), {})
 
     def test_drgbw_connected_input_forwards_source(self) -> None:
         """A wired colour input must land as the adapter / mixin's channel_links source."""
@@ -264,6 +309,54 @@ class UniverseVFilterStubbedTests(unittest.TestCase):
         # And no default colour constant was emitted on top of the user's source.
         constant_color = [p for p in produced if int(p.filter_type) == int(FilterTypeEnumeration.FILTER_CONSTANT_COLOR)]
         self.assertEqual(constant_color, [])
+
+    def test_rgb_only_fixture_injects_white_and_delegates_brightness(self) -> None:
+        """RGB-only fixture: colour brightness mixin inserted; white wins, brightness delegated."""
+        import uuid as uuid_mod
+
+        from model.filter import DataType, FilterTypeEnumeration
+        from model.filters.factory import construct_filter_instance
+        from model.patching.fixture_channel import FixtureChannelType
+
+        scene = _make_scene()
+        stub = _FixtureStub(
+            uuid=uuid_mod.uuid4(),
+            name="GenericRGB",
+            channels=[
+                _ChannelStub("Red", FixtureChannelType.RED),
+                _ChannelStub("Green", FixtureChannelType.GREEN),
+                _ChannelStub("Blue", FixtureChannelType.BLUE),
+            ],
+        )
+        _register_stub_as_fixture(scene.board_configuration, stub)
+
+        f = construct_filter_instance(
+            scene=scene,
+            filter_type=FilterTypeEnumeration.VFILTER_UNIVERSE,
+            filter_id="v",
+            filter_configurations={"fixture-uuid": str(stub.uuid)},
+        )
+        # Colour brightness mixin exposes two ports: color_in (white default) and
+        # brightness (adapter-handled).
+        self.assertIn("color_0", f.in_data_types)
+        self.assertEqual(f.in_data_types["color_0"], DataType.DT_COLOR)
+        self.assertIn("color_0_brightness", f.in_data_types)
+        self.assertEqual(f.in_data_types["color_0_brightness"], DataType.DT_8_BIT)
+        self.assertEqual(f.default_values.get("color_0"), "0.0,0.0,1.0")
+        self.assertNotIn("color_0_brightness", f.default_values)
+
+        produced: list = []
+        f.instantiate_filters(produced)
+        types = [int(p.filter_type) for p in produced]
+        self.assertIn(int(FilterTypeEnumeration.VFILTER_COLOR_GLOBAL_BRIGHTNESS_MIXIN), types)
+        # White gets wired into the mixin's color_in via a FILTER_CONSTANT_COLOR;
+        # brightness stays unconnected so the mixin's instantiate_filters picks its
+        # own global-brightness path.
+        mixin = next(
+            p for p in produced if int(p.filter_type) == int(FilterTypeEnumeration.VFILTER_COLOR_GLOBAL_BRIGHTNESS_MIXIN)
+        )
+        self.assertTrue(mixin.channel_links.get("color_in", "").endswith(":value"))
+        self.assertNotIn("brightness", mixin.channel_links)
 
     def test_unconnected_channel_without_default_is_dropped(self) -> None:
         """A direct channel without an OFL default must be stripped from the universe filter."""
@@ -377,7 +470,7 @@ class UniverseVFilterRealOflTests(unittest.TestCase):
         return v_filter, fixture
 
     def test_rgbw_fixture_has_color_and_dimmer_inputs(self) -> None:
-        """A simple RGBWD fixture must produce one colour input + one 8-bit dimmer input."""
+        """A simple RGBWD fixture exposes one colour input + dimmer-mixin ports."""
         from model.filter import DataType
 
         v_filter, _ = self._make_v_filter(
@@ -385,8 +478,13 @@ class UniverseVFilterRealOflTests(unittest.TestCase):
         )
         self.assertIn("color_0", v_filter.in_data_types)
         self.assertEqual(v_filter.in_data_types["color_0"], DataType.DT_COLOR)
+        # Dimmer mixin's input defaults to 16-bit; mixin port is 8-bit; offset is float.
         self.assertIn("dimmer_0", v_filter.in_data_types)
-        self.assertEqual(v_filter.in_data_types["dimmer_0"], DataType.DT_8_BIT)
+        self.assertEqual(v_filter.in_data_types["dimmer_0"], DataType.DT_16_BIT)
+        self.assertIn("dimmer_0_mixin", v_filter.in_data_types)
+        self.assertEqual(v_filter.in_data_types["dimmer_0_mixin"], DataType.DT_8_BIT)
+        self.assertIn("dimmer_0_offset", v_filter.in_data_types)
+        self.assertEqual(v_filter.in_data_types["dimmer_0_offset"], DataType.DT_DOUBLE)
 
     def test_rgbw_fixture_instantiates_adapter_dimmer_and_universe(self) -> None:
         """The RGBW + dimmer chain must expand into an RGBW adapter, dimmer mixin, and universe."""

@@ -1,39 +1,58 @@
-"""Read-only settings widget for :class:`UniverseVFilter`.
+"""Read-only description + adapter-config dispatcher for :class:`UniverseVFilter`.
 
-The widget surfaces the linked fixture (name, UUID, universe + start address) and the
-input signature derived from the current fixture plan. Nothing is editable — the v-filter
-is driven entirely by its ``fixture-uuid`` configuration, which is set at construction
-time from the universe browser double-click handler.
+The widget surfaces the linked fixture (name, UUID, universe + start address), the input
+signature derived from the current fixture plan, and a row of
+``Configure…`` / ``Reset`` buttons per configurable sub-adapter (currently only the
+dimmer brightness mixin). "Configure" opens the adapter's own
+:class:`NodeEditorFilterConfigWidget` in a modal dialog; on OK the collected overrides
+land in the v-filter's ``filter_configurations`` under ``adapter__<id>__<key>`` keys.
 """
 
 from __future__ import annotations
 
-from typing import override
+from logging import getLogger
+from typing import TYPE_CHECKING, override
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QDialog,
+    QDialogButtonBox,
+    QHBoxLayout,
     QHeaderView,
     QLabel,
+    QPushButton,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from model import Filter
+from model.filters.factory import construct_filter_instance
 from model.virtual_filters.universe_vfilter import UniverseVFilter
 from view.show_mode.editor.node_editor_widgets import NodeEditorFilterConfigWidget
 
+if TYPE_CHECKING:
+    from PySide6.QtWidgets import QLayout
+
+    from controller.show_manipulation.fixture_to_filter import FixtureFilterGraph
+    from model import Filter
+
+logger = getLogger(__name__)
+
 
 class UniverseVFilterSettingsWidget(NodeEditorFilterConfigWidget):
-    """Read-only description of the fixture link and the generated input ports."""
+    """Describe the fixture link, list exposed inputs, and dispatch adapter configuration."""
 
     def __init__(self, filter_: Filter, parent: QWidget | None = None) -> None:
         """Build the widget and populate it from ``filter_``'s current state."""
         super().__init__()
         self._filter = filter_
         self._widget = QWidget(parent=parent)
+        self._widget.setMinimumSize(800, 600)
+        self._adapter_buttons_container: QWidget | None = None
+        self._adapter_buttons_layout: QVBoxLayout | None = None
+
         layout = QVBoxLayout()
         self._widget.setLayout(layout)
 
@@ -48,19 +67,33 @@ class UniverseVFilterSettingsWidget(NodeEditorFilterConfigWidget):
         self._status_label.setStyleSheet("color: #aa6600;")
         layout.addWidget(self._status_label)
 
+        layout.addWidget(QLabel("<b>Exposed inputs:</b>", self._widget))
         self._inputs_table = QTableWidget(self._widget)
-        self._inputs_table.setColumnCount(3)
-        self._inputs_table.setHorizontalHeaderLabels(["Input", "Data Type", "Default"])
+        self._inputs_table.setColumnCount(5)
+        self._inputs_table.setHorizontalHeaderLabels(
+            ["Input", "Data Type", "DMX Channel", "Default", "Adapter"]
+        )
         self._inputs_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._inputs_table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self._inputs_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self._inputs_table.horizontalHeader().setStretchLastSection(True)
         self._inputs_table.verticalHeader().setVisible(False)
         layout.addWidget(self._inputs_table)
+
+        self._adapters_label = QLabel("<b>Configurable adapters:</b>", self._widget)
+        layout.addWidget(self._adapters_label)
+        self._adapter_buttons_container = QWidget(self._widget)
+        self._adapter_buttons_layout = QVBoxLayout()
+        self._adapter_buttons_layout.setContentsMargins(0, 0, 0, 0)
+        self._adapter_buttons_container.setLayout(self._adapter_buttons_layout)
+        layout.addWidget(self._adapter_buttons_container)
+
+        layout.addStretch(1)
 
         self._populate()
 
     def _populate(self) -> None:
-        """Refresh the labels and the input table from the v-filter's current plan."""
+        """Refresh the labels, input table, and adapter button rows from the current plan."""
         fixture_uuid = self._filter.filter_configurations.get("fixture-uuid", "")
         fixture = None
         if fixture_uuid and self._filter.scene is not None:
@@ -73,6 +106,8 @@ class UniverseVFilterSettingsWidget(NodeEditorFilterConfigWidget):
                 "No fixture is bound. The v-filter will not emit any output when serialized."
             )
             self._inputs_table.setRowCount(0)
+            self._clear_adapter_buttons()
+            self._adapters_label.setVisible(False)
             return
 
         self._fixture_label.setText(
@@ -88,27 +123,138 @@ class UniverseVFilterSettingsWidget(NodeEditorFilterConfigWidget):
 
         if not isinstance(self._filter, UniverseVFilter):
             self._inputs_table.setRowCount(0)
+            self._clear_adapter_buttons()
+            self._adapters_label.setVisible(False)
             return
         plan = self._filter._build_plan()
         if plan is None:
             self._inputs_table.setRowCount(0)
+            self._clear_adapter_buttons()
+            self._adapters_label.setVisible(False)
             return
 
         self._inputs_table.setRowCount(len(plan.virtual_inputs))
         for row, spec in enumerate(plan.virtual_inputs):
             name_item = QTableWidgetItem(spec.name)
             type_item = QTableWidgetItem(str(spec.data_type))
-            default_text = spec.default_payload if (spec.has_default and spec.default_payload is not None) else "— required —"
+            channel_item = QTableWidgetItem(_format_dmx_addresses(spec.dmx_addresses))
+            if spec.has_default and spec.default_payload is not None:
+                default_text = spec.default_payload
+            elif spec.delegate_default_to_adapter:
+                default_text = "— handled by adapter —"
+            else:
+                default_text = "— required —"
             default_item = QTableWidgetItem(default_text)
-            for item in (name_item, type_item, default_item):
+            adapter_item = QTableWidgetItem(spec.adapter_relative_id or "")
+            for item in (name_item, type_item, channel_item, default_item, adapter_item):
                 item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             self._inputs_table.setItem(row, 0, name_item)
             self._inputs_table.setItem(row, 1, type_item)
-            self._inputs_table.setItem(row, 2, default_item)
+            self._inputs_table.setItem(row, 2, channel_item)
+            self._inputs_table.setItem(row, 3, default_item)
+            self._inputs_table.setItem(row, 4, adapter_item)
+
+        self._populate_adapter_buttons(plan)
+
+    def _clear_adapter_buttons(self) -> None:
+        if self._adapter_buttons_layout is None:
+            return
+        while self._adapter_buttons_layout.count():
+            item = self._adapter_buttons_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+                continue
+            child_layout = item.layout()
+            if child_layout is not None:
+                _clear_layout(child_layout)
+
+    def _populate_adapter_buttons(self, plan: FixtureFilterGraph) -> None:
+        """Add a (Configure, Reset) button row per configurable adapter in ``plan``."""
+        self._clear_adapter_buttons()
+        configurable = [a for a in plan.adapters if a.configurable]
+        self._adapters_label.setVisible(bool(configurable))
+        for adapter in configurable:
+            row = QHBoxLayout()
+            label = QLabel(
+                f"<b>{adapter.relative_id}</b> "
+                f"({_filter_type_display_name(adapter.filter_type)}) — "
+                f"channels {_format_dmx_addresses(adapter.dmx_addresses)}",
+                self._adapter_buttons_container,
+            )
+            row.addWidget(label)
+            row.addStretch(1)
+            configure_btn = QPushButton("Configure…", self._adapter_buttons_container)
+            configure_btn.clicked.connect(
+                lambda _checked=False, aid=adapter.relative_id, atype=adapter.filter_type:
+                self._show_adapter_config_dialog(aid, atype)
+            )
+            reset_btn = QPushButton("Reset", self._adapter_buttons_container)
+            reset_btn.clicked.connect(
+                lambda _checked=False, aid=adapter.relative_id: self._reset_adapter(aid)
+            )
+            row.addWidget(configure_btn)
+            row.addWidget(reset_btn)
+            self._adapter_buttons_layout.addLayout(row)
+
+    def _reset_adapter(self, adapter_relative_id: str) -> None:
+        """Clear all stored overrides for ``adapter_relative_id`` and refresh the table."""
+        self._filter.reset_adapter_configs(adapter_relative_id)
+        self._populate()
+
+    def _show_adapter_config_dialog(self, adapter_relative_id: str, adapter_filter_type: int) -> None:
+        """Open the adapter's own settings widget in a modal; commit overrides on OK."""
+        # Importing at call time keeps the module-level import cycle shallow.
+        from view.show_mode.editor.filter_settings_item import check_if_filter_has_special_widget
+
+        stored = self._filter.get_adapter_configs(adapter_relative_id)
+        temp_filter = construct_filter_instance(
+            scene=self._filter.scene,
+            filter_id=f"__universe_vfilter_adapter_preview__{adapter_relative_id}",
+            filter_type=adapter_filter_type,
+            filter_configurations=dict(stored),
+        )
+        if temp_filter is None:
+            logger.warning(
+                "UniverseVFilter %s: no filter class registered for adapter type %s",
+                self._filter.filter_id,
+                adapter_filter_type,
+            )
+            return
+        adapter_widget = check_if_filter_has_special_widget(temp_filter)
+        if adapter_widget is None:
+            logger.warning(
+                "UniverseVFilter %s: adapter %s has no settings widget registered",
+                self._filter.filter_id,
+                adapter_relative_id,
+            )
+            return
+
+        dialog = QDialog(self._widget)
+        dialog.setWindowTitle(f"Configure adapter: {adapter_relative_id}")
+        dialog.setMinimumSize(500, 400)
+        dialog.setModal(True)
+        dlg_layout = QVBoxLayout()
+        adapter_widget.configuration = temp_filter.filter_configurations
+        adapter_widget.parameters = temp_filter.initial_parameters
+        dlg_layout.addWidget(adapter_widget.get_widget())
+        button_box = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
+            parent=dialog,
+        )
+        button_box.accepted.connect(dialog.accept)
+        button_box.rejected.connect(dialog.reject)
+        dlg_layout.addWidget(button_box)
+        dialog.setLayout(dlg_layout)
+        adapter_widget.parent_opened()
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            new_configs = dict(adapter_widget.configuration)
+            self._filter.set_adapter_configs(adapter_relative_id, new_configs)
+            self._populate()
 
     @override
     def _get_configuration(self) -> dict[str, str]:
-        """Read-only widget — no configuration changes are ever committed from here."""
+        """The widget writes directly via :meth:`UniverseVFilter.set_adapter_configs`."""
         return {}
 
     @override
@@ -131,3 +277,37 @@ class UniverseVFilterSettingsWidget(NodeEditorFilterConfigWidget):
     @override
     def parent_opened(self) -> None:
         self._populate()
+
+
+def _format_dmx_addresses(addresses: list[int]) -> str:
+    """Compact human-readable rendering: ``5``, ``5-8``, or ``5, 7, 9``."""
+    if not addresses:
+        return "—"
+    if len(addresses) == 1:
+        return str(addresses[0])
+    sorted_addrs = sorted(addresses)
+    if sorted_addrs == list(range(sorted_addrs[0], sorted_addrs[-1] + 1)):
+        return f"{sorted_addrs[0]}-{sorted_addrs[-1]}"
+    return ", ".join(str(a) for a in sorted_addrs)
+
+
+def _filter_type_display_name(filter_type: int) -> str:
+    """Resolve a :class:`FilterTypeEnumeration` value to its member name for the UI."""
+    from model.filter import FilterTypeEnumeration
+
+    try:
+        return FilterTypeEnumeration(filter_type).name
+    except ValueError:
+        return f"type {filter_type}"
+
+
+def _clear_layout(layout: QLayout) -> None:
+    while layout.count():
+        item = layout.takeAt(0)
+        widget = item.widget()
+        if widget is not None:
+            widget.deleteLater()
+            continue
+        child = item.layout()
+        if child is not None:
+            _clear_layout(child)

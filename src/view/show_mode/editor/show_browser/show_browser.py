@@ -21,9 +21,9 @@ from PySide6.QtWidgets import (
 
 from controller.file.transmitting_to_fish import transmit_to_fish
 from model import BoardConfiguration, Scene, UIPage
+from model.control_desk import BankSet
 from model.filter import FilterTypeEnumeration
 from model.filters.factory import construct_filter_instance
-from model.control_desk import BankSet
 from model.ofl.fixture import UsedFixture
 from model.scene import FilterPage
 from utility import resource_path
