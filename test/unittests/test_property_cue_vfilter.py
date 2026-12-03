@@ -43,14 +43,33 @@ def tearDownModule() -> None:  # noqa: N802 — unittest hook naming
     gc.enable()
 
 
+_ORIGINAL_FIXTURES_DESCRIPTOR = None
+
+
 def _make_scene():
     """Return a fresh Scene wired into a BoardConfiguration for use in tests."""
     from model import BoardConfiguration, Scene
 
+    global _ORIGINAL_FIXTURES_DESCRIPTOR
+    if _ORIGINAL_FIXTURES_DESCRIPTOR is None:
+        _ORIGINAL_FIXTURES_DESCRIPTOR = BoardConfiguration.fixtures
     show = BoardConfiguration()
     scene = Scene(0, "Test property-cue vfilter scene", show)
     show._add_scene(scene)
     return scene
+
+
+def _restore_board_fixtures(scene) -> None:
+    """Reinstate the original BoardConfiguration.fixtures descriptor.
+
+    Plain ``del`` on the class attribute would remove the ``@property``
+    entirely instead of unwinding the PropertyMock override — subsequent tests
+    would then see ``AttributeError: 'BoardConfiguration' object has no
+    attribute 'fixtures'``. Reassigning the saved descriptor keeps the class
+    in the shape every other test expects.
+    """
+    if _ORIGINAL_FIXTURES_DESCRIPTOR is not None:
+        type(scene.board_configuration).fixtures = _ORIGINAL_FIXTURES_DESCRIPTOR
 
 
 def _manual_dimmer(brightness: float) -> PropertyAssignments:
@@ -140,7 +159,7 @@ class PropertyBasedCueVFilterTests(unittest.TestCase):
             self.assertNotIn("30ed4259_e513_4c9e_87ef_bf822a46b2c5__brightness", f.out_data_types)
         finally:
             # Restore so later tests see the real descriptor.
-            del type(scene.board_configuration).fixtures
+            _restore_board_fixtures(scene)
 
     def test_synthesized_pan_tilt_outputs_are_16bit(self) -> None:
         """Verify synthesized pan/tilt outputs carry the 16-bit data type.
@@ -213,7 +232,7 @@ class PropertyBasedCueVFilterTests(unittest.TestCase):
             self.assertNotIn("Hero_Wash__goboslot_0", f.out_data_types)
             self.assertNotIn("Hero_Wash__goborotation_0", f.out_data_types)
         finally:
-            del type(scene.board_configuration).fixtures
+            _restore_board_fixtures(scene)
 
     def test_gobo_wheel_count_lookup_feeds_multiple_wheel_pairs(self) -> None:
         """Verify a fixture with two gobo wheels exposes channels for both wheel pairs.
@@ -248,7 +267,7 @@ class PropertyBasedCueVFilterTests(unittest.TestCase):
             ):
                 self.assertIn(channel, f.out_data_types, f"missing {channel}")
         finally:
-            del type(scene.board_configuration).fixtures
+            _restore_board_fixtures(scene)
 
     def test_out_data_types_ordered_by_fixture_then_property(self) -> None:
         """Verify output terminals are ordered by fixture, then property group, then channel.
@@ -354,7 +373,7 @@ class PropertyBasedCueVFilterTests(unittest.TestCase):
                 bravo_block,
             )
         finally:
-            del type(scene.board_configuration).fixtures
+            _restore_board_fixtures(scene)
 
     def test_mixed_spot_and_wash_scenario_isolates_per_fixture_channels(self) -> None:
         """Verify a mixed spot+wash scenario emits only each fixture's supported channels.
@@ -465,7 +484,7 @@ class PropertyBasedCueVFilterTests(unittest.TestCase):
                 self.assertNotIn(f"{base}__prism_selection", channels)
                 self.assertNotIn(f"{base}__prism_rotation", channels)
         finally:
-            del type(scene.board_configuration).fixtures
+            _restore_board_fixtures(scene)
 
     def test_step_level_gobo_skips_fixtures_without_gobo_wheels(self) -> None:
         """Verify step-level gobo assignments only emit channels on gobo-capable fixtures.
@@ -558,7 +577,7 @@ class PropertyBasedCueVFilterTests(unittest.TestCase):
             self.assertNotIn("Hero_Wash__goboslot_1", channels)
             self.assertNotIn("Hero_Wash__goborotation_1", channels)
         finally:
-            del type(scene.board_configuration).fixtures
+            _restore_board_fixtures(scene)
 
     def test_single_segment_color_fixture_keeps_bare_color_channel(self) -> None:
         """A one-RGB-segment fixture must expose the compact ``color`` port.
@@ -599,7 +618,7 @@ class PropertyBasedCueVFilterTests(unittest.TestCase):
             self.assertIn("RGB_Par__color", f.out_data_types)
             self.assertNotIn("RGB_Par__color_0", f.out_data_types)
         finally:
-            del type(scene.board_configuration).fixtures
+            _restore_board_fixtures(scene)
 
     def test_multi_segment_color_fixture_emits_color_n_channels(self) -> None:
         """Verify a multi-segment RGB fixture exposes color_N channels instead of bare color.
@@ -651,7 +670,7 @@ class PropertyBasedCueVFilterTests(unittest.TestCase):
             self.assertIn("LED_Bar__color_2", channels)
             self.assertNotIn("LED_Bar__color", channels)
         finally:
-            del type(scene.board_configuration).fixtures
+            _restore_board_fixtures(scene)
 
     def test_step_level_color_skips_fixtures_without_color(self) -> None:
         """Verify step-level colour assignments only emit channels on colour-capable fixtures.
@@ -723,7 +742,7 @@ class PropertyBasedCueVFilterTests(unittest.TestCase):
             self.assertNotIn("Blinder__color", channels)
             self.assertNotIn("Blinder__color_0", channels)
         finally:
-            del type(scene.board_configuration).fixtures
+            _restore_board_fixtures(scene)
 
     def test_duplicate_stage_names_get_deterministic_uuid_suffix(self) -> None:
         """Verify duplicate stage names are disambiguated via a deterministic UUID suffix.
@@ -772,7 +791,7 @@ class PropertyBasedCueVFilterTests(unittest.TestCase):
             # Bare "Hero_Spot__brightness" must not appear -- both would collide.
             self.assertNotIn("Hero_Spot__brightness", f.out_data_types)
         finally:
-            del type(scene.board_configuration).fixtures
+            _restore_board_fixtures(scene)
 
     def test_sanitize_strips_punctuation_without_partition_breakage(self) -> None:
         """Regression: a name containing ``#`` must not produce ``__`` after sanitisation.
@@ -810,7 +829,7 @@ class PropertyBasedCueVFilterTests(unittest.TestCase):
             f._rebuild_io()
             self.assertIn("Hero_Spot_3__brightness", f.out_data_types)
         finally:
-            del type(scene.board_configuration).fixtures
+            _restore_board_fixtures(scene)
 
     def test_sanitize_dash_and_space_are_distinct(self) -> None:
         """Regression: "MH 1" sanitises to "MH_1" and "MH-1" stays "MH-1".
@@ -860,7 +879,7 @@ class PropertyBasedCueVFilterTests(unittest.TestCase):
             self.assertIn("MH_1__brightness", channels)
             self.assertIn("MH-1__brightness", channels)
         finally:
-            del type(scene.board_configuration).fixtures
+            _restore_board_fixtures(scene)
 
     def test_sanitize_detects_post_sanitisation_collisions(self) -> None:
         """Regression: names differing only in stripped characters get UUID suffixes.
@@ -913,7 +932,7 @@ class PropertyBasedCueVFilterTests(unittest.TestCase):
             self.assertNotIn("MH1__brightness", channels,
                              "Bare collision name must not appear — one fixture would lose")
         finally:
-            del type(scene.board_configuration).fixtures
+            _restore_board_fixtures(scene)
 
     def test_roundtrip_configuration(self) -> None:
         """Verify serialising and deserialising a filter preserves cues and assignments."""

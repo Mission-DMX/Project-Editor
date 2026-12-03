@@ -234,7 +234,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 ("&Redo", None, "Shift+Z"),
             ],
             "Tools": [
-                # ("Scene Wizard", self._open_scene_setup_wizard, None),
+                ("Scene Wizard", self._open_scene_setup_wizard, None),
                 ("Patch Plan Export", self._open_patch_plan_export_dialog, None),
                 ("Asset Management", self._open_asset_mgmt_dialog, None),
                 ("---", None, None),

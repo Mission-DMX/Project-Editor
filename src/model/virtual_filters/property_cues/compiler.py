@@ -91,7 +91,7 @@ def _default_name_resolver(fixture_id: str) -> str:
     return fixture_id
 
 
-def _prefix(fixture_id: str, segment: int | None, name_resolver: NameResolver) -> str:
+def fixture_prefix(fixture_id: str, segment: int | None, name_resolver: NameResolver) -> str:
     """Produce a sanitised, human-readable channel prefix for a fixture.
 
     ``name_resolver`` maps a raw fixture id (typically its UUID) to a stage
@@ -104,6 +104,9 @@ def _prefix(fixture_id: str, segment: int | None, name_resolver: NameResolver) -
     """
     base = sanitize_channel_name(name_resolver(fixture_id)).rstrip("_")
     return base if segment is None else f"{base}.segment{int(segment)}"
+
+
+_prefix = fixture_prefix
 
 
 def _resolve_path_children(path: str, children: list[ResolvedChild]) -> list[tuple[int, ResolvedChild]]:
