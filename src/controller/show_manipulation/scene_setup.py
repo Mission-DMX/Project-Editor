@@ -104,6 +104,7 @@ def build_property_cue_scene(
 
     Returns:
         The newly created and registered scene.
+
     """
     scene = Scene(len(show.scenes), scene_name, show)
     # Hold off on broadcasting ``scene_created`` until every filter and link is
