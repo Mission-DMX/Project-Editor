@@ -248,6 +248,20 @@ class ColorToColorwheelAdapterSetupWidget(NodeEditorFilterConfigWidget):
             parts.append(item)
         return ";".join(f"{item.color.hue}:{item.color.saturation}:{item.slot_value}" for item in parts)
 
+    def set_fixture_selection_editable(self, editable: bool) -> None:
+        """Lock or unlock the fixture picker row.
+
+        Used by callers that pre-bind the adapter to a fixture (e.g. the
+        :class:`UniverseVFilter`'s embedded colour-wheel adapter, which draws
+        its fixture UUID from the parent universe v-filter's fixture). The
+        colour-wheel index and derived mapping stay editable; only the fixture
+        selection and clear buttons are disabled.
+        """
+        self._fixture_selection_or_clear_button.setEnabled(editable)
+        self._fixture_selection_or_clear_button.setToolTip(
+            "" if editable else "Fixture is inherited from the parent universe v-filter."
+        )
+
     @override
     def get_widget(self) -> QWidget:
         return self._widget

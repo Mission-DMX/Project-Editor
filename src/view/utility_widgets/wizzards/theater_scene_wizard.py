@@ -67,6 +67,13 @@ class TheaterSceneWizard(QWizard):
         self.addPage(self._cues_page)
         self.addPage(self._preview_page)
 
+        # Scene creation runs exactly once when the user confirms the summary
+        # (``Finish`` on the Preview page). ``accepted`` fires after the final
+        # page's ``validatePage`` returned True, so it is the right hook for a
+        # non-reentrant commit — tying it to the preview page's completeness
+        # check would rebuild the scene on every repaint of that page.
+        self.accepted.connect(self._commit_changes)
+
     def _build_introduction_page(self) -> ComposableWizardPage:
         page = ComposableWizardPage()
         page.setTitle("Introduction")
@@ -157,7 +164,6 @@ class TheaterSceneWizard(QWizard):
     def _build_preview_page(self) -> tuple[ComposableWizardPage, QLabel]:
         page = ComposableWizardPage(
             page_activation_function=self._initialize_preview_page,
-            check_completeness_function=self._commit_changes,
         )
         page.setTitle("Preview")
         page.setSubTitle("Please review and confirm the changes that are about to be made.")
@@ -232,24 +238,32 @@ class TheaterSceneWizard(QWizard):
         html.append("</ol>")
         self._preview_text_area.setText("".join(html))
 
-    def _commit_changes(self, _page: ComposableWizardPage) -> bool:
+    def _commit_changes(self) -> None:
+        """Build the scene from the final wizard state.
+
+        Wired to :attr:`QWizard.accepted` so it only runs after the user
+        confirms the summary with ``Finish``. Hooking into the preview page's
+        ``isComplete`` instead would rebuild the scene every time Qt polled
+        completeness (e.g. on each navigation) and the show file would end up
+        with the scene duplicated.
+        """
         pn = get_process_notifier("Create Scene", 1)
         try:
             fixtures = self._fixture_selection_browser.get_selected_fixtures()
             caps = self._selected_capabilities()
             cue_names = self._cue_names()
-            scene = build_property_cue_scene(
+            # build_property_cue_scene emits ``scene_created`` itself; do not
+            # emit again here or the scene lands on the show twice.
+            build_property_cue_scene(
                 self._show,
                 self._scene_name_tb.text(),
                 fixtures,
                 cue_names=cue_names,
                 enabled_capabilities=caps,
             )
-            self._show.broadcaster.scene_created.emit(scene)
         finally:
             pn.current_step_number += 1
             pn.close()
-        return True
 
 
 def _is_known_capability(tag: str) -> bool:

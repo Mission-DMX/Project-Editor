@@ -209,11 +209,19 @@ class UniverseVFilterSettingsWidget(NodeEditorFilterConfigWidget):
         from view.show_mode.editor.filter_settings_item import check_if_filter_has_special_widget
 
         stored = self._filter.get_adapter_configs(adapter_relative_id)
+        # Enrich with the structural defaults that live on the adapter instance
+        # inside the fixture plan (fixture-uuid / colorwheel-id / colorwheel-
+        # datatype for the colour-wheel adapter; etc.). The stored dict only
+        # carries user overrides — the dialog would otherwise come up with the
+        # fixture picker showing "No Fixture Selected" every time the user
+        # opens it.
+        effective = _adapter_plan_configuration(self._filter, adapter_relative_id)
+        effective.update(stored)
         temp_filter = construct_filter_instance(
             scene=self._filter.scene,
             filter_id=f"__universe_vfilter_adapter_preview__{adapter_relative_id}",
             filter_type=adapter_filter_type,
-            filter_configurations=dict(stored),
+            filter_configurations=effective,
         )
         if temp_filter is None:
             logger.warning(
@@ -239,6 +247,17 @@ class UniverseVFilterSettingsWidget(NodeEditorFilterConfigWidget):
             set_output_editable = getattr(adapter_widget, "set_output_config_editable", None)
             if callable(set_output_editable):
                 set_output_editable(False)
+
+        # Fixture binding is structural for the colour-wheel adapter — the
+        # universe v-filter already owns the fixture link via its own
+        # ``fixture-uuid`` configuration. Hide the picker so the user can tune
+        # the wheel index and mapping without being able to point the adapter
+        # at a different fixture (which would desync it from the universe
+        # filter's DMX terminals).
+        if adapter_filter_type == int(FilterTypeEnumeration.VFILTER_COLOR_TO_COLORWHEEL):
+            set_fixture_editable = getattr(adapter_widget, "set_fixture_selection_editable", None)
+            if callable(set_fixture_editable):
+                set_fixture_editable(False)
 
         dialog = QDialog(self._widget)
         dialog.setWindowTitle(f"Configure adapter: {adapter_relative_id}")
@@ -287,6 +306,36 @@ class UniverseVFilterSettingsWidget(NodeEditorFilterConfigWidget):
     @override
     def parent_opened(self) -> None:
         self._populate()
+
+
+def _adapter_plan_configuration(
+    uvf: UniverseVFilter, adapter_relative_id: str,
+) -> dict[str, str]:
+    """Return the structural ``filter_configurations`` the plan sets on an adapter.
+
+    Rebuilds the plan to find the adapter filter whose ``relative_id`` matches
+    the one the user clicked, then returns a shallow copy of that filter's
+    ``filter_configurations``. Structural fields seeded by
+    :func:`controller.show_manipulation.fixture_to_filter.build_fixture_filter_graph`
+    (e.g. the colour-wheel adapter's fixture UUID) land in the dialog that
+    way instead of being dropped onto the floor by a dict of pure overrides.
+    """
+    plan = uvf._build_plan()
+    if plan is None:
+        return {}
+    # The target_filter_id on the matching VirtualInputSpec is the only direct
+    # link from a relative id to a concrete plan filter.
+    target_filter_id: str | None = None
+    for spec in plan.virtual_inputs:
+        if spec.adapter_relative_id == adapter_relative_id:
+            target_filter_id = spec.target_filter_id
+            break
+    if target_filter_id is None:
+        return {}
+    for aux in plan.auxiliary_filters:
+        if aux.filter_id == target_filter_id:
+            return dict(aux.filter_configurations)
+    return {}
 
 
 def _format_dmx_addresses(addresses: list[int]) -> str:

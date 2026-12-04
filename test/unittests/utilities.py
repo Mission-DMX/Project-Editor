@@ -3,7 +3,9 @@
 This module requires a config.py to be in the same package. This config file needs to contain a variable called
 FISH_EXEC_PATH pointing to a local fish binary.
 """
+import os
 import os.path
+import signal
 import subprocess
 from logging import getLogger
 from time import sleep
@@ -29,6 +31,39 @@ def _stall_until_stdout_reached_target(process: subprocess.Popen, target: str):
             return True
 
 
+def _kill_stale_fish_processes() -> None:
+    """Terminate lingering ``fish`` processes before launching a new one.
+
+    A fish process from a previously-interrupted test (e.g. one the pytest
+    runner killed via SIGTERM before our tear-down ran) can hold onto
+    ``/tmp/fish.sock`` or race the new instance for the same socket. Either
+    case ends up hanging the next test in
+    ``execute_board_configuration``'s ``while nm.connection_state()`` loop
+    because the new fish never binds. This scan uses ``pgrep -f`` so it
+    matches the fully-qualified ``FISH_EXEC_PATH`` without interfering with
+    unrelated processes.
+    """
+    try:
+        result = subprocess.run(
+            ["pgrep", "-f", FISH_EXEC_PATH],
+            capture_output=True, text=True, check=False, timeout=5,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return
+    for pid_str in result.stdout.split():
+        try:
+            pid = int(pid_str)
+        except ValueError:
+            continue
+        if pid == os.getpid():
+            continue
+        try:
+            os.kill(pid, signal.SIGKILL)
+            logger.warning("Killed stale fish process %s before starting a new one.", pid)
+        except (ProcessLookupError, PermissionError):
+            continue
+
+
 _last_error_message = ""
 _GOOD_MESSAGES = ["No Error occured", "Showfile Applied."]
 
@@ -51,6 +86,7 @@ def execute_board_configuration(bc: BoardConfiguration, cycles: int = 25, record
     global _last_error_message
     _last_error_message = _GOOD_MESSAGES[0]
     logger.debug("Starting fish...")
+    _kill_stale_fish_processes()
     if os.path.exists("/tmp/fish.sock"):
         logger.warning("Removing fish socket.")
         os.remove("/tmp/fish.sock")

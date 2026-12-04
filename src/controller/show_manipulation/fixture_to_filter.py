@@ -10,6 +10,7 @@ from model.filter import DataType, FilterTypeEnumeration
 from model.filters.factory import construct_filter_instance
 from model.ofl.ofl_fixture import CapabilityType
 from model.patching.fixture_channel import FixtureChannelType
+from model.virtual_filters.color_to_colorwheel import ColorToColorWheel
 from model.virtual_filters.range_adapters import DimmerGlobalBrightnessMixinVFilter
 
 if TYPE_CHECKING:
@@ -206,6 +207,23 @@ def _resolve_shutter_open_dmx(channel: FixtureChannel) -> int | None:
     return None
 
 
+def _has_shutter_strobe_capability(channel: FixtureChannel) -> bool:
+    """Return True when any capability on ``channel`` is a ``ShutterStrobe``.
+
+    Used as a fallback for the default-DMX chain: if OFL doesn't tag any
+    capability with ``shutterEffect = "Open"`` (either because the fixture's
+    JSON is incomplete or because the vendor models the open position with a
+    different ``shutterEffect`` name), we still know this is a shutter channel
+    and ``255`` is the near-universal convention for fully open.
+    """
+    if channel is None or channel.channel_template is None:
+        return False
+    for capability in channel.channel_template.get_capabilities():
+        if capability.type == CapabilityType.SHUTTER_STROBE:
+            return True
+    return False
+
+
 def _default_dmx_for_channel(channel: FixtureChannel) -> int | None:
     """Full fallback chain for a single channel's default DMX byte.
 
@@ -230,6 +248,10 @@ def _default_dmx_for_channel(channel: FixtureChannel) -> int | None:
     shutter_open = _resolve_shutter_open_dmx(channel)
     if shutter_open is not None:
         return shutter_open
+    if _has_shutter_strobe_capability(channel):
+        # OFL didn't tag an explicit "Open" effect — default to the end of the
+        # 8-bit range where most fixtures keep the fully-open position.
+        return 255
     return None
 
 
@@ -258,6 +280,87 @@ def _address_for_channel(fixture: UsedFixture, channel: FixtureChannel) -> int |
         if fixture.get_fixture_channel(i) is channel:
             return fixture.start_index + i + 1
     return None
+
+
+def _fixture_has_colorwheel_mapping(fixture: UsedFixture, wheel_index: int) -> bool:
+    """Return True when the fixture exposes a usable colour-wheel mapping at ``wheel_index``.
+
+    :class:`ColorToColorWheel.instantiate_filters` reads the mapping string from
+    ``extract_colorwheel_mappings_from_fixture``; an empty string crashes its
+    ``split(":")`` while generating Lua. Guard the integration so a colour-wheel
+    channel without a valid OFL mapping falls back to a direct 8-bit input
+    instead of installing a broken adapter.
+    """
+    mappings = getattr(fixture, "colorwheel_mappings", None) or []
+    if wheel_index >= len(mappings):
+        return False
+    try:
+        _channel, slot_entries = mappings[wheel_index]
+    except (TypeError, ValueError):
+        return False
+    return bool(slot_entries)
+
+
+def _emit_color_wheel_adapter(
+    *,
+    scene: Scene,
+    fixture: UsedFixture,
+    channel: FixtureChannel,
+    filter_id_prefix: str,
+    wheel_index: int,
+    adapter_configs: dict[str, dict[str, str]] | None,
+    universe_filter: Filter,
+    auxiliary_filters: list[Filter],
+    adapters: list[AdapterInfo],
+    virtual_inputs: list[VirtualInputSpec],
+    direct_universe_channels: set[str],
+) -> None:
+    """Insert a :class:`ColorToColorWheel` v-filter adapter for one colour-wheel channel.
+
+    The v-filter owns the colour → DMX-slot mapping (read from the fixture's
+    OFL wheel definition at serialization time) so the downstream universe
+    terminal receives the correct 8-bit DMX value for an authored HSI colour.
+    Exposing the adapter's ``input`` colour port as a :class:`VirtualInputSpec`
+    lets the universe v-filter publish a ``color_wheel_N`` input that the cue
+    author (or any other upstream filter) can drive directly.
+    """
+    relative_id = f"color_wheel_{wheel_index}"
+    adapter_id = _sanitize_name(f"{filter_id_prefix}{relative_id}")
+    adapter_filter = ColorToColorWheel(scene=scene, filter_id=adapter_id, pos=(0, 0))
+    adapter_filter.filter_configurations["mode"] = "automatic"
+    adapter_filter.filter_configurations["fixture-uuid"] = str(fixture.uuid)
+    adapter_filter.filter_configurations["colorwheel-id"] = str(wheel_index)
+    adapter_filter.filter_configurations["colorwheel-datatype"] = "8bit"
+    _apply_adapter_overrides(adapter_configs, relative_id, adapter_filter)
+    adapter_filter._rebuild_io()
+    auxiliary_filters.append(adapter_filter)
+
+    sanitized = _sanitize_name(channel.name)
+    universe_filter.channel_links[sanitized] = f"{adapter_id}:colorwheel"
+    direct_universe_channels.discard(sanitized)
+
+    dmx_addrs: list[int] = []
+    addr = _address_for_channel(fixture, channel)
+    if addr is not None:
+        dmx_addrs.append(addr)
+    adapters.append(AdapterInfo(
+        relative_id=relative_id,
+        filter_type=int(FilterTypeEnumeration.VFILTER_COLOR_TO_COLORWHEEL),
+        configurable=True,
+        dmx_addresses=dmx_addrs,
+    ))
+    virtual_inputs.append(VirtualInputSpec(
+        name=relative_id,
+        data_type=DataType.DT_COLOR,
+        has_default=True,
+        default_payload="0.0,0.0,1.0",
+        target_filter_id=adapter_id,
+        target_port="input",
+        adapter_relative_id=relative_id,
+        dmx_addresses=dmx_addrs,
+        universe_channels_if_dropped=[sanitized],
+        aux_filters_if_dropped=[adapter_id],
+    ))
 
 
 def build_fixture_filter_graph(
@@ -309,6 +412,7 @@ def build_fixture_filter_graph(
     pan_counter = 0
     tilt_counter = 0
     color_counter = 0
+    color_wheel_counter = 0
     dimmer_counter = 0
 
     direct_universe_channels: set[str] = {
@@ -350,6 +454,28 @@ def build_fixture_filter_graph(
                 and not _is_fine(next3)
             )
             is_dimmer = _has_type(channel, FixtureChannelType.INTENSITY) and not _is_fine(channel)
+            is_color_wheel = (
+                _has_type(channel, FixtureChannelType.COLORWHEEL)
+                and not _is_fine(channel)
+                and _fixture_has_colorwheel_mapping(fixture, color_wheel_counter)
+            )
+
+            if is_color_wheel:
+                _emit_color_wheel_adapter(
+                    scene=scene,
+                    fixture=fixture,
+                    channel=channel,
+                    filter_id_prefix=filter_id_prefix,
+                    wheel_index=color_wheel_counter,
+                    adapter_configs=adapter_configs,
+                    universe_filter=universe_filter,
+                    auxiliary_filters=auxiliary_filters,
+                    adapters=adapters,
+                    virtual_inputs=virtual_inputs,
+                    direct_universe_channels=direct_universe_channels,
+                )
+                color_wheel_counter += 1
+                continue
 
             if is_pan_tilt_fine:
                 is_pan = bool(prev_channel.type & FixtureChannelType.PAN)
