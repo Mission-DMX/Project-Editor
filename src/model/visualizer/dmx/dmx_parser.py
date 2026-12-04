@@ -90,13 +90,16 @@ _PIXEL_BASE_COLOURS: tuple[tuple[str, tuple[int, int, int]], ...] = (
 
 
 def default_pan_tilt_range() -> tuple[float, float, float, float]:
-    """Default pan/tilt axis limits in degrees, used when no fixture definition is available."""
-    return (
-        -DEFAULT_PAN_MAX_DEG / 2.0,
-        DEFAULT_PAN_MAX_DEG / 2.0,
-        -DEFAULT_TILT_MAX_DEG / 2.0,
-        DEFAULT_TILT_MAX_DEG / 2.0,
-    )
+    """Default pan/tilt axis limits in degrees, used when no OFL fixture is bound.
+
+    Matches the typical moving-head convention and the ``angleStart``/``angleEnd``
+    values seen across OFL fixtures (Robe, Martin, Varytec, Chauvet):
+
+    * pan 0° = front center, sweeps 540° CCW (viewed from above);
+    * tilt 0° = parked / beam straight down, sweeps 270° — the missing 90° is
+      the arc blocked by the fixture's own base.
+    """
+    return (0.0, DEFAULT_PAN_MAX_DEG, 0.0, DEFAULT_TILT_MAX_DEG)
 
 
 def _primary(raw_name: str) -> str:

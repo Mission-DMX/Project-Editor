@@ -424,5 +424,50 @@ class ApplyColorAggregationTests(unittest.TestCase):
         self.assertEqual(head.beam_color, (255, 0, 0))
 
 
+class MovingHeadTiltConventionTests(unittest.TestCase):
+    """Pin the pan=0/tilt=0 convention used by the 3D visualizer.
+
+    The ``movinghead.glb`` rest pose has the beam pointing at world +Y, so the tilt
+    rotation applied at the pivot node is offset by 180° to place user-angle tilt=0
+    at the parked (beam-down) direction. The default pan/tilt range matches the OFL
+    ``angleStart``/``angleEnd`` convention used by every moving head we've surveyed
+    (Robe Robin, Martin MAC, Varytec Hero, Chauvet DJ Intimidator).
+    """
+
+    def test_tilt_zero_applies_180_degree_render_offset(self) -> None:
+        """``tilt=0`` must emit a 180° rotation at the Tilt pivot (beam parked down)."""
+        from PySide6.QtWidgets import QApplication
+        import sys as _sys
+
+        self._app = QApplication.instance() or QApplication(_sys.argv)
+
+        from model.visualizer.stage.so_moving_head import MovingHead
+
+        head = MovingHead(object_id="test-head", pan=0.0, tilt=0.0)
+        overrides = head.get_gltf_node_overrides()
+        self.assertEqual(overrides[MovingHead.TILT_NODE_NAME], (1.0, 0.0, 0.0, 180.0))
+        self.assertEqual(overrides[MovingHead.PAN_NODE_NAME], (0.0, 1.0, 0.0, 0.0))
+
+    def test_tilt_90_compounds_with_render_offset(self) -> None:
+        """User-angle tilt=90° composes to 270° applied rotation (beam horizontal, front)."""
+        from PySide6.QtWidgets import QApplication
+        import sys as _sys
+
+        self._app = QApplication.instance() or QApplication(_sys.argv)
+
+        from model.visualizer.stage.so_moving_head import MovingHead
+
+        head = MovingHead(object_id="test-head", pan=45.0, tilt=90.0)
+        overrides = head.get_gltf_node_overrides()
+        self.assertEqual(overrides[MovingHead.TILT_NODE_NAME], (1.0, 0.0, 0.0, 270.0))
+        self.assertEqual(overrides[MovingHead.PAN_NODE_NAME], (0.0, 1.0, 0.0, 45.0))
+
+    def test_default_pan_tilt_range_matches_ofl_convention(self) -> None:
+        """The visualizer default must match the OFL ``0..540`` / ``0..270`` convention."""
+        from model.visualizer.dmx.dmx_parser import default_pan_tilt_range
+
+        self.assertEqual(default_pan_tilt_range(), (0.0, 540.0, 0.0, 270.0))
+
+
 if __name__ == "__main__":
     unittest.main()
