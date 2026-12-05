@@ -59,16 +59,21 @@ from view.show_mode.editor.nodes.impl.debug import (
     DebugRemoteColorNode,
     DebugRemoteFloatNode,
 )
+from view.show_mode.editor.nodes.impl.dimmer_director_node import DimmerDirectorNode
 from view.show_mode.editor.nodes.impl.effects import (
     AutoTrackerNode,
     ChaserNode,
     CueListNode,
     EffectsStackNode,
+    PropertyBasedCuesNode,
     SequencerNode,
     Shift8BitNode,
     Shift16BitNode,
     ShiftColorNode,
     ShiftFloatNode,
+    StrobeGenerator8BitNode,
+    StrobeGenerator16BitNode,
+    StrobeGeneratorFloatNode,
 )
 from view.show_mode.editor.nodes.impl.faders import (
     FaderHSIANode,
@@ -99,6 +104,7 @@ from view.show_mode.editor.nodes.impl.trigonometics import (
     TrigonometricSineNode,
     TrigonometricTangentNode,
 )
+from view.show_mode.editor.nodes.impl.universe_vfilter_node import UniverseVFilterNode
 from view.show_mode.editor.nodes.impl.universenode import UniverseNode
 from view.show_mode.editor.nodes.impl.waves import SawtoothWaveNode, SquareWaveNode, TriangleWaveNode
 from view.show_mode.editor.nodes.import_node import ImportNode
@@ -107,12 +113,14 @@ type_to_node: dict[int, str] = {
     FilterTypeEnumeration.VFILTER_COLORDIRECTOR: ColorDirectorVFilterNode.nodeName,
     FilterTypeEnumeration.VFILTER_COLOR_TO_COLORWHEEL: ColorToColorwheelAdapterNode.nodeName,
     FilterTypeEnumeration.VFILTER_SEQUENCER: SequencerNode.nodeName,
+    FilterTypeEnumeration.FILTER_SEQUENCER: SequencerNode.nodeName,  # Should only occur in standalone shows
     FilterTypeEnumeration.VFILTER_COLOR_MIXER: ColorMixerVFilterNode.nodeName,
     FilterTypeEnumeration.VFILTER_IMPORT: ImportNode.nodeName,
     FilterTypeEnumeration.VFILTER_DIMMER_BRIGHTNESS_MIXIN: DimmerBrightnessMixinNode.nodeName,
     FilterTypeEnumeration.VFILTER_COLOR_GLOBAL_BRIGHTNESS_MIXIN: ColorBrightnessMixinNode.nodeName,
     FilterTypeEnumeration.VFILTER_POSITION_CONSTANT: PanTiltConstant.nodeName,
     FilterTypeEnumeration.VFILTER_CUES: CueListNode.nodeName,
+    FilterTypeEnumeration.VFILTER_PROPERTY_BASED_CUES: PropertyBasedCuesNode.nodeName,
     FilterTypeEnumeration.VFILTER_AUTOTRACKER: AutoTrackerNode.nodeName,
     FilterTypeEnumeration.VFILTER_EFFECTSSTACK: EffectsStackNode.nodeName,
     FilterTypeEnumeration.FILTER_CONSTANT_8BIT: Constants8BitNode.nodeName,
@@ -130,6 +138,7 @@ type_to_node: dict[int, str] = {
     FilterTypeEnumeration.FILTER_ADAPTER_16BIT_TO_BOOL: Adapter16BitToBoolNode.nodeName,
     FilterTypeEnumeration.FILTER_ARITHMETICS_MAC: ArithmeticMACNode.nodeName,
     FilterTypeEnumeration.FILTER_UNIVERSE_OUTPUT: UniverseNode.nodeName,
+    FilterTypeEnumeration.VFILTER_UNIVERSE: UniverseVFilterNode.nodeName,
     FilterTypeEnumeration.FILTER_ARITHMETICS_FLOAT_TO_16BIT: ArithmeticFloatTo16BitNode.nodeName,
     FilterTypeEnumeration.FILTER_ARITHMETICS_FLOAT_TO_8BIT: ArithmeticFloatTo8BitNode.nodeName,
     FilterTypeEnumeration.FILTER_ARITHMETICS_ROUND: ArithmeticRoundNode.nodeName,
@@ -196,4 +205,8 @@ type_to_node: dict[int, str] = {
     FilterTypeEnumeration.FILTER_SWITCH_FLOAT: SwitchFloatNode.nodeName,
     FilterTypeEnumeration.FILTER_SWITCH_COLOR: SwitchColorNode.nodeName,
     FilterTypeEnumeration.FILTER_EVENT_SCHEDULER: EventSchedulerNode.nodeName,
+    FilterTypeEnumeration.FILTER_SERIES_STROBE_GENERATOR_8BIT: StrobeGenerator8BitNode.nodeName,
+    FilterTypeEnumeration.FILTER_SERIES_STROBE_GENERATOR_16BIT: StrobeGenerator16BitNode.nodeName,
+    FilterTypeEnumeration.FILTER_SERIES_STROBE_GENERATOR_FLOAT: StrobeGeneratorFloatNode.nodeName,
+    FilterTypeEnumeration.FILTER_DIMMER_DIRECTOR: DimmerDirectorNode.nodeName,
 }

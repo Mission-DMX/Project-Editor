@@ -1,0 +1,150 @@
+{
+  "name": "Star",
+  "description": "Projects a 5-pointed star contour of outer radius `size` (same units as `distance`) onto a surface `distance` units away. One full trace takes `seconds`. `pan_range_deg` / `tilt_range_deg` describe the fixture's full mechanical range (defaults to 540/270); the generated motion is automatically clamped to half of the smaller of the two ranges so the fixture never hits a hard stop. `pan_center` / `tilt_center` shift the star's centre within the normalised pan/tilt range (0.0-1.0, default 0.5). Use e.g. `tilt_center = 1.0` to project onto the ceiling, or `pan_center = 0.0` / `1.0` for an opposite side wall. `inner_ratio` controls how pointy the star is (default 0.381966 = regular pentagram; smaller = pointier, larger = blunter).",
+  "applies_for": "position",
+  "hints": [
+    {
+      "id": "seconds",
+      "type": "float",
+      "default": 10,
+      "min": 0.1
+    },
+    {
+      "id": "size",
+      "type": "float",
+      "default": 1,
+      "min": 0.0
+    },
+    {
+      "id": "distance",
+      "type": "float",
+      "default": 10,
+      "min": 0.1
+    },
+    {
+      "id": "pan_range_deg",
+      "type": "float",
+      "default": 540,
+      "min": 1
+    },
+    {
+      "id": "tilt_range_deg",
+      "type": "float",
+      "default": 270,
+      "min": 1
+    },
+    {
+      "id": "pan_center",
+      "type": "float",
+      "default": 0.5,
+      "min": 0.0,
+      "max": 1.0
+    },
+    {
+      "id": "tilt_center",
+      "type": "float",
+      "default": 0.5,
+      "min": 0.0,
+      "max": 1.0
+    },
+    {
+      "id": "inner_ratio",
+      "type": "float",
+      "default": 0.381966,
+      "min": 0.0,
+      "max": 1.0
+    }
+  ],
+  "kf_requests": [
+    {
+      "duration": "{{ seconds / 10 }}",
+      "channels": {
+        "pan_value": "{{ pan_center + (([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / pan_range_deg) * 0.0 }}",
+        "pan_curvesel": "0",
+        "tilt_value": "{{ tilt_center + (([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / tilt_range_deg) * 1.0 }}",
+        "tilt_curvesel": "0"
+      }
+    },
+    {
+      "duration": "{{ seconds / 10 }}",
+      "channels": {
+        "pan_value": "{{ pan_center + (([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / pan_range_deg) * inner_ratio * -0.587785 }}",
+        "pan_curvesel": "0",
+        "tilt_value": "{{ tilt_center + (([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / tilt_range_deg) * inner_ratio * 0.809017 }}",
+        "tilt_curvesel": "0"
+      }
+    },
+    {
+      "duration": "{{ seconds / 10 }}",
+      "channels": {
+        "pan_value": "{{ pan_center + (([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / pan_range_deg) * -0.951057 }}",
+        "pan_curvesel": "0",
+        "tilt_value": "{{ tilt_center + (([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / tilt_range_deg) * 0.309017 }}",
+        "tilt_curvesel": "0"
+      }
+    },
+    {
+      "duration": "{{ seconds / 10 }}",
+      "channels": {
+        "pan_value": "{{ pan_center + (([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / pan_range_deg) * inner_ratio * -0.951057 }}",
+        "pan_curvesel": "0",
+        "tilt_value": "{{ tilt_center + (([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / tilt_range_deg) * inner_ratio * -0.309017 }}",
+        "tilt_curvesel": "0"
+      }
+    },
+    {
+      "duration": "{{ seconds / 10 }}",
+      "channels": {
+        "pan_value": "{{ pan_center + (([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / pan_range_deg) * -0.587785 }}",
+        "pan_curvesel": "0",
+        "tilt_value": "{{ tilt_center + (([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / tilt_range_deg) * -0.809017 }}",
+        "tilt_curvesel": "0"
+      }
+    },
+    {
+      "duration": "{{ seconds / 10 }}",
+      "channels": {
+        "pan_value": "{{ pan_center + (([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / pan_range_deg) * inner_ratio * 0.0 }}",
+        "pan_curvesel": "0",
+        "tilt_value": "{{ tilt_center + (([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / tilt_range_deg) * inner_ratio * -1.0 }}",
+        "tilt_curvesel": "0"
+      }
+    },
+    {
+      "duration": "{{ seconds / 10 }}",
+      "channels": {
+        "pan_value": "{{ pan_center + (([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / pan_range_deg) * 0.587785 }}",
+        "pan_curvesel": "0",
+        "tilt_value": "{{ tilt_center + (([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / tilt_range_deg) * -0.809017 }}",
+        "tilt_curvesel": "0"
+      }
+    },
+    {
+      "duration": "{{ seconds / 10 }}",
+      "channels": {
+        "pan_value": "{{ pan_center + (([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / pan_range_deg) * inner_ratio * 0.951057 }}",
+        "pan_curvesel": "0",
+        "tilt_value": "{{ tilt_center + (([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / tilt_range_deg) * inner_ratio * -0.309017 }}",
+        "tilt_curvesel": "0"
+      }
+    },
+    {
+      "duration": "{{ seconds / 10 }}",
+      "channels": {
+        "pan_value": "{{ pan_center + (([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / pan_range_deg) * 0.951057 }}",
+        "pan_curvesel": "0",
+        "tilt_value": "{{ tilt_center + (([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / tilt_range_deg) * 0.309017 }}",
+        "tilt_curvesel": "0"
+      }
+    },
+    {
+      "duration": "{{ seconds / 10 }}",
+      "channels": {
+        "pan_value": "{{ pan_center + (([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / pan_range_deg) * inner_ratio * 0.587785 }}",
+        "pan_curvesel": "0",
+        "tilt_value": "{{ tilt_center + (([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / tilt_range_deg) * inner_ratio * 0.809017 }}",
+        "tilt_curvesel": "0"
+      }
+    }
+  ]
+}
