@@ -131,6 +131,34 @@ def _is_fine(channel: FixtureChannel | None) -> bool:
     return "fine" in (channel.name or "").lower()
 
 
+def _is_primary_intensity_channel(channel: FixtureChannel | None) -> bool:
+    """Return True when the channel's primary purpose is intensity control.
+
+    :meth:`FixtureChannel._get_channel_type_from_template_or_string` ORs every OFL
+    capability's type into the channel's type bitfield, so a multi-purpose channel such as
+    an OFL ``StrobeEffects`` with a single ``Intensity`` sub-range gets flagged with
+    ``FixtureChannelType.INTENSITY`` even though it is really a shutter/effects channel.
+    The dimmer-mixin builder here must not emit a mixin for such channels, otherwise two
+    independent ``dimmer_N`` virtual input ports collide for a fixture that only has one
+    real dimmer. Require every template capability to be ``Intensity`` before treating the
+    channel as the fixture's dedicated dimmer.
+    """
+    if not _has_type(channel, FixtureChannelType.INTENSITY):
+        return False
+    template = channel.channel_template
+    if template is None:
+        # Matrix-expanded channels have no template; fall back to the bitfield signal (set
+        # by the name-based heuristic in FixtureChannel).
+        return True
+    try:
+        caps = template.get_capabilities()
+    except AttributeError:
+        return True
+    if not caps:
+        return True
+    return all(cap.type == CapabilityType.INTENSITY for cap in caps)
+
+
 def _channel_at(fixture: UsedFixture, index: int) -> FixtureChannel | None:
     """Return the channel at ``index`` or None if the index is out of range."""
     if index < 0 or index >= fixture.channel_length:
@@ -239,7 +267,7 @@ def _default_dmx_for_channel(channel: FixtureChannel) -> int | None:
     explicit = _resolve_channel_default_dmx(channel)
     if explicit is not None:
         return explicit
-    if _has_type(channel, FixtureChannelType.INTENSITY):
+    if _is_primary_intensity_channel(channel):
         return 255
     if _has_type(channel, _COLOR_MASK):
         return 255
@@ -420,7 +448,7 @@ def build_fixture_filter_graph(
     }
 
     fine_intensity_channels: list[FixtureChannel] = [
-        fc for fc in fixture.fixture_channels if _has_type(fc, FixtureChannelType.INTENSITY) and _is_fine(fc)
+        fc for fc in fixture.fixture_channels if _is_primary_intensity_channel(fc) and _is_fine(fc)
     ]
     double_channel_dimmer_required = bool(fine_intensity_channels)
 
@@ -453,7 +481,7 @@ def build_fixture_filter_graph(
                 and _has_type(next3, FixtureChannelType.WHITE)
                 and not _is_fine(next3)
             )
-            is_dimmer = _has_type(channel, FixtureChannelType.INTENSITY) and not _is_fine(channel)
+            is_dimmer = _is_primary_intensity_channel(channel) and not _is_fine(channel)
             is_color_wheel = (
                 _has_type(channel, FixtureChannelType.COLORWHEEL)
                 and not _is_fine(channel)

@@ -236,6 +236,20 @@ class FixtureToFilterTest(unittest.TestCase):
             expected_rgbw=1,
             rgb_links_must_reference=["Red", "Green", "Blue", "White"],
         ),
+        # --- Shutter/Strobe channel with an Intensity sub-range coexisting with a real
+        #     intensity channel: the ``Shutter / Strobe`` capability list carries one
+        #     ``Intensity`` sub-range (DMX 8-132) alongside four ``ShutterStrobe`` ranges,
+        #     and ``LED Color Saturation`` is a pure ``Intensity`` channel. The channel
+        #     type bitfield ORs every capability's type together, so both channels end up
+        #     flagged ``INTENSITY``; without the primary-intensity gate the fixture
+        #     resolver would produce two independent ``dimmer_N`` virtual ports and route
+        #     the cue's brightness onto the Shutter/Strobe DMX slot instead of the real
+        #     intensity channel. One dimmer mixin and no shutter-slot link into a mixin. ---
+        FixtureBuildExpectation(
+            fixture_path="showtec/phantom-25-led-wash.json",
+            mode="6-channel",
+            expected_dimmer=1,
+        ),
     ]
 
     _fixture_dir: str = ""
@@ -387,6 +401,67 @@ class FixtureToFilterTest(unittest.TestCase):
                 f"Expected White Segment {segment} to be routed through the :w input of an RGBW "
                 f"adapter but got link {universe_filter.channel_links[key]!r}",
             )
+
+    def test_intensity_subrange_on_shutter_channel_does_not_spawn_extra_dimmer(self) -> None:
+        """Regression guard: a channel whose capability list mixes ``ShutterStrobe`` with an
+        ``Intensity`` sub-range must not be classified as a dimmer.
+
+        :meth:`model.patching.fixture_channel.FixtureChannel._get_channel_type_from_template_or_string`
+        ORs every OFL capability's type into the channel's bitfield, so without a
+        primary-intensity gate the channel resolver would treat any shutter / effects
+        channel that happens to carry an ``Intensity`` sub-range as a dedicated dimmer.
+        That produced the "Mini MH" bug in sidefloor-modified.show
+        (`see plan context <the-virtual-universe-output-scalable-walrus>`): two independent
+        ``dimmer_N`` virtual input ports collided for a fixture with a single real dimmer,
+        and the scene-setup wiring routed the cue's brightness onto the shutter DMX slot
+        instead of the intensity DMX slot. The ETEC Mini MH itself is a custom definition
+        not shipped with OFL, so use ``showtec/phantom-25-led-wash`` which has the same
+        structure (``Shutter / Strobe`` mixes ShutterStrobe + Intensity, ``LED Color
+        Saturation`` is pure Intensity).
+        """
+        ofl = _load_ofl(self._fixture_dir, "showtec/phantom-25-led-wash.json")
+        mode_idx = _mode_index(ofl, "6-channel")
+        board, scene = self._build_scene()
+        fixture = UsedFixture(board, ofl, mode_idx, parent_universe=1, start_index=0)
+        self.assertTrue(place_fixture_filters_in_scene(fixture, scene.pages[0]))
+
+        counts = self._count_filter_types(scene.filters)
+        self.assertEqual(
+            counts.get(int(FilterTypeEnumeration.VFILTER_DIMMER_BRIGHTNESS_MIXIN), 0),
+            1,
+            "Exactly one dimmer mixin expected for this fixture (the ``LED Color Saturation`` "
+            "channel). Two mixins means the Shutter/Strobe channel was wrongly classified as "
+            f"a dimmer. Filters: {self._summarise_filters(scene.filters)}",
+        )
+
+        universe_filter = self._universe_filter(scene.filters)
+        self.assertIsNotNone(universe_filter)
+
+        # ``LED Color Saturation`` is the real dimmer: its universe terminal must be driven
+        # by a DimmerGlobalBrightnessMixinVFilter output.
+        self.assertIn("LED_Color_Saturation", universe_filter.channel_links)
+        self.assertTrue(
+            universe_filter.channel_links["LED_Color_Saturation"].endswith(":dimmer_out8b"),
+            "LED Color Saturation must be driven by the dimmer mixin's 8-bit output; "
+            f"got link {universe_filter.channel_links['LED_Color_Saturation']!r}",
+        )
+
+        # ``Shutter / Strobe`` must stay a plain universe terminal (configuration-only;
+        # no channel_links entry routing it through a mixin). Its DMX address is still
+        # advertised via filter_configurations so the universe filter keeps the slot.
+        self.assertNotIn(
+            "Shutter___Strobe",
+            universe_filter.channel_links,
+            "Shutter / Strobe has an Intensity sub-range in its capability list but is NOT "
+            "a dimmer; it must not be routed through a dimmer mixin. Universe filter links: "
+            f"{dict(universe_filter.channel_links)!r}",
+        )
+        self.assertIn(
+            "Shutter___Strobe",
+            universe_filter.filter_configurations,
+            "Shutter / Strobe DMX slot must still be exposed on the universe output; its "
+            "address should live in filter_configurations even though no mixin drives it.",
+        )
 
 
 if __name__ == "__main__":

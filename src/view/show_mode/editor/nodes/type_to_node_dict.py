@@ -113,6 +113,7 @@ type_to_node: dict[int, str] = {
     FilterTypeEnumeration.VFILTER_COLORDIRECTOR: ColorDirectorVFilterNode.nodeName,
     FilterTypeEnumeration.VFILTER_COLOR_TO_COLORWHEEL: ColorToColorwheelAdapterNode.nodeName,
     FilterTypeEnumeration.VFILTER_SEQUENCER: SequencerNode.nodeName,
+    FilterTypeEnumeration.FILTER_SEQUENCER: SequencerNode.nodeName,  # Should only occur in standalone shows
     FilterTypeEnumeration.VFILTER_COLOR_MIXER: ColorMixerVFilterNode.nodeName,
     FilterTypeEnumeration.VFILTER_IMPORT: ImportNode.nodeName,
     FilterTypeEnumeration.VFILTER_DIMMER_BRIGHTNESS_MIXIN: DimmerBrightnessMixinNode.nodeName,
