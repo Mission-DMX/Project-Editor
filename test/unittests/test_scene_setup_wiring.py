@@ -135,12 +135,14 @@ class AdapterPortMatcherTests(unittest.TestCase):
     """Verify the adapter-centric port name → pcf local name mapping."""
 
     def test_dimmer_zero_maps_to_brightness(self) -> None:
+        """``dimmer_0`` is the integrated brightness adapter port."""
         from controller.show_manipulation.scene_setup import (
             _match_adapter_port_to_pcf_local,
         )
         self.assertEqual("brightness", _match_adapter_port_to_pcf_local("dimmer_0"))
 
     def test_dimmer_mixin_and_offset_are_skipped(self) -> None:
+        """Mixin/offset ports belong to internal adapter wiring, not property-cue locals."""
         from controller.show_manipulation.scene_setup import (
             _match_adapter_port_to_pcf_local,
         )
@@ -148,6 +150,7 @@ class AdapterPortMatcherTests(unittest.TestCase):
             self.assertIsNone(_match_adapter_port_to_pcf_local(f"dimmer_0_{suffix}"))
 
     def test_pan_tilt_ports_map_to_pcf_locals(self) -> None:
+        """``pan_0`` / ``tilt_0`` adapter ports must surface as the property-cue ``pan`` / ``tilt`` locals."""
         from controller.show_manipulation.scene_setup import (
             _match_adapter_port_to_pcf_local,
         )
@@ -164,6 +167,7 @@ class AdapterPortMatcherTests(unittest.TestCase):
         self.assertEqual("color_2", _match_adapter_port_to_pcf_local("color_2"))
 
     def test_color_brightness_mixin_port_is_skipped(self) -> None:
+        """``color_N_brightness`` is the adapter's internal brightness mixin, not a property-cue local."""
         from controller.show_manipulation.scene_setup import (
             _match_adapter_port_to_pcf_local,
         )
@@ -196,23 +200,28 @@ class CapabilityResolverTests(unittest.TestCase):
         return _capability_local_for_channel(channel, gobo_counter=0, gobo_rotation_counter=0)
 
     def test_focus_maps_to_focus(self) -> None:
+        """A ``FOCUS`` capability resolves to the ``focus`` local with no gobo delta."""
         local, deltas = self._resolve([CapabilityType.FOCUS])
         self.assertEqual("focus", local)
         self.assertEqual((0, 0), deltas)
 
     def test_zoom_and_beam_angle_map_to_zoom(self) -> None:
+        """``ZOOM`` and ``BEAM_ANGLE`` capabilities both land on the ``zoom`` local."""
         self.assertEqual("zoom", self._resolve([CapabilityType.ZOOM])[0])
         self.assertEqual("zoom", self._resolve([CapabilityType.BEAM_ANGLE])[0])
 
     def test_iris_variants_map_to_iris(self) -> None:
+        """Static and effect-ranged iris capabilities both resolve to the ``iris`` local."""
         self.assertEqual("iris", self._resolve([CapabilityType.IRIS])[0])
         self.assertEqual("iris", self._resolve([CapabilityType.IRIS_EFFECT])[0])
 
     def test_prism_selection_and_rotation(self) -> None:
+        """Prism select and rotate capabilities map to their dedicated property-cue locals."""
         self.assertEqual("prism_selection", self._resolve([CapabilityType.PRISM])[0])
         self.assertEqual("prism_rotation", self._resolve([CapabilityType.PRISM_ROTATION])[0])
 
     def test_frost_variants_map_to_frost_intensity(self) -> None:
+        """Static and effect-ranged frost capabilities both resolve to ``frost_intensity``."""
         self.assertEqual("frost_intensity", self._resolve([CapabilityType.FROST])[0])
         self.assertEqual("frost_intensity", self._resolve([CapabilityType.FROST_EFFECT])[0])
 
@@ -233,6 +242,7 @@ class CapabilityResolverTests(unittest.TestCase):
         self.assertEqual((0, 0), deltas)
 
     def test_wheel_rotation_maps_to_goborotation(self) -> None:
+        """Both wheel-rotation capability variants resolve to the ``goborotation_0`` local."""
         self.assertEqual("goborotation_0", self._resolve([CapabilityType.WHEEL_ROTATION])[0])
         self.assertEqual("goborotation_0", self._resolve([CapabilityType.WHEEL_SLOT_ROTATION])[0])
 
@@ -553,6 +563,7 @@ class ShutterDefaultDmxTests(unittest.TestCase):
     """
 
     def test_shutter_with_explicit_open_capability_uses_midpoint(self) -> None:
+        """When OFL tags an explicit ``Open`` effect, the default lands at that range's midpoint."""
         from controller.show_manipulation.fixture_to_filter import (
             _default_dmx_for_channel,
         )
@@ -640,6 +651,7 @@ class ColorWheelAdapterConfigPersistenceTests(unittest.TestCase):
     """Stored adapter overrides must carry the fixture binding for the colour-wheel adapter."""
 
     def test_seeded_adapter_configs_contain_fixture_uuid(self) -> None:
+        """Seeded colour-wheel adapter configs must embed the fixture UUID so vfilter rebuild can resolve it."""
         from controller.show_manipulation.scene_setup import (
             _seed_color_wheel_adapter_configs,
         )
@@ -673,43 +685,59 @@ class ColorWheelAdapterConfigPersistenceTests(unittest.TestCase):
 
 
 class StaleFishCleanupTests(unittest.TestCase):
-    """Guard the pre-launch cleanup that stops lingering fish processes from hanging the next test."""
+    """Guard the pre-launch cleanup that stops lingering fish processes from hanging the next test.
 
-    def test_kill_stale_fish_processes_targets_only_matching_pids(self) -> None:
-        """Only PIDs whose full command matches ``FISH_EXEC_PATH`` are killed; current process is spared."""
+    Each ``execute_board_configuration`` run now picks a per-run random socket path
+    and passes it to fish via ``-s``, so the cleanup is scoped to fish instances
+    bound to *that* path — sibling tests under ``pytest-xdist`` (each on their own
+    socket) stay untouched.
+    """
+
+    def test_kill_stale_fish_for_socket_targets_only_matching_pids(self) -> None:
+        """Only PIDs whose full command matches the socket path are killed; current process is spared."""
         import os
         from unittest.mock import patch
 
-        from test.unittests.utilities import _kill_stale_fish_processes
+        from test.unittests.utilities import _kill_stale_fish_for_socket
 
         our_pid = os.getpid()
         fake_pids = ["99991", "99992", str(our_pid)]  # own PID must be skipped
 
         killed: list[int] = []
+        run_calls: list[list[str]] = []
 
         class _Result:
             stdout = "\n".join(fake_pids) + "\n"
 
+        def _fake_run(args, **_kwargs):  # noqa: ANN001
+            run_calls.append(args)
+            return _Result()
+
         def _fake_kill(pid: int, sig: int) -> None:  # noqa: ARG001
             killed.append(pid)
 
-        with patch("test.unittests.utilities.subprocess.run", return_value=_Result()), \
+        with patch("test.unittests.utilities.subprocess.run", side_effect=_fake_run), \
              patch("test.unittests.utilities.os.kill", side_effect=_fake_kill):
-            _kill_stale_fish_processes()
+            _kill_stale_fish_for_socket("/tmp/fish-test-abc.sock")
 
         self.assertIn(99991, killed)
         self.assertIn(99992, killed)
         self.assertNotIn(our_pid, killed)
+        # The ``pgrep`` pattern scopes the match to this test's socket, so sibling
+        # xdist-worker fish processes (on different sockets) are not swept up.
+        self.assertEqual(len(run_calls), 1)
+        pattern = run_calls[0][-1]
+        self.assertIn("/tmp/fish-test-abc.sock", pattern)
 
-    def test_kill_stale_fish_processes_handles_missing_pgrep(self) -> None:
+    def test_kill_stale_fish_for_socket_handles_missing_pgrep(self) -> None:
         """A ``pgrep``-free environment must not crash the test infrastructure."""
         from unittest.mock import patch
 
-        from test.unittests.utilities import _kill_stale_fish_processes
+        from test.unittests.utilities import _kill_stale_fish_for_socket
 
         with patch("test.unittests.utilities.subprocess.run",
                    side_effect=FileNotFoundError("no pgrep")):
-            _kill_stale_fish_processes()  # must return cleanly
+            _kill_stale_fish_for_socket("/tmp/fish-test-xyz.sock")  # must return cleanly
 
 
 if __name__ == "__main__":

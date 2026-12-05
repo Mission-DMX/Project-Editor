@@ -30,9 +30,17 @@ check-doc:
 # The tests import ``from model...`` (needs ``src`` on sys.path) and call
 # ``resource_path("resources/...")`` which resolves relative to the current
 # working directory -- so we chdir to ``src`` before launching pytest.
+#
+# ``-n auto`` fans the suite out via pytest-xdist; each fish-dependent test
+# spawns its own fish on a per-run random Unix socket (see
+# ``test/unittests/utilities.py``), so workers do not collide.
+# Override the degree of parallelism with ``make test PYTEST_WORKERS=4``.
+PYTEST_WORKERS ?= auto
+
 test:
 	$(RUFF) check
 	cd $(PROJECT_ROOT)/src && \
 	    PYTHONPATH=$(PROJECT_ROOT)/src:$(PROJECT_ROOT) \
 	    $(PYTHON) -m pytest $(PROJECT_ROOT)/test/unittests \
+	        -n $(PYTEST_WORKERS) \
 	        --cov=$(PROJECT_ROOT)/src --cov-report=term-missing
