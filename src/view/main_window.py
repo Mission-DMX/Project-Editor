@@ -30,6 +30,7 @@ from view.action_setup_view.combined_action_setup_widget import CombinedActionSe
 from view.console_mode.console_universe_selector import UniverseSelector
 from view.dialogs.asset_mgmt_dialog import AssetManagementDialog
 from view.dialogs.colum_dialog import ColumnDialog
+from view.dialogs.scope_window import ScopeWindow
 from view.dialogs.selection_dialog import SelectionDialog
 from view.logging_view.logging_widget import LoggingWidget
 from view.main_widget import MainWidget
@@ -154,6 +155,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._settings_dialog = None
         self._utility_wizard: QWizard | None = None
         self._terminal_widget: ConsoleDockWidget | None = None
+        self._scope_window: ScopeWindow | None = None
 
         self.setWindowIcon(QPixmap(resource_path(os.path.join("resources", "logo.png"))))
         self._close_now = False
@@ -233,6 +235,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 # ("Scene Wizard", self._open_scene_setup_wizard, None),
                 ("Patch Plan Export", self._open_patch_plan_export_dialog, None),
                 ("Asset Management", self._open_asset_mgmt_dialog, None),
+                ("Scope Window", self._open_scope_window, None),
                 ("---", None, None),
                 ("&Toggle Terminal", self._toggle_terminal, "T"),
             ],
@@ -436,6 +439,12 @@ class MainWindow(QtWidgets.QMainWindow):
     def _open_asset_mgmt_dialog(self) -> None:
         self._settings_dialog = AssetManagementDialog(self, self._board_configuration.file_path)
         self._settings_dialog.show()
+
+    def _open_scope_window(self) -> None:
+        if self._scope_window is None:
+            self._scope_window = ScopeWindow(self)
+        self._scope_window.show()
+        self._scope_window.raise_()
 
     def _open_recent(self) -> None:
         recently_opened_show_files = get_recently_used_files()
