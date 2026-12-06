@@ -8,17 +8,20 @@ tests both call the same entry point.
 
 from __future__ import annotations
 
+import uuid
 from logging import getLogger
 from typing import TYPE_CHECKING
 
 from model.filter import DataType, FilterTypeEnumeration
 from model.filters._channel_names import sanitize_channel_name
+from model.filters.dimmer_director import DimmerGroup
 from model.filters.factory import construct_filter_instance
 from model.ofl.capability_discovery import discover_capabilities
 from model.ofl.ofl_fixture import CapabilityType
 from model.patching.fixture_channel import FixtureChannelType
 from model.scene import Scene
 from model.virtual_filters.property_cues.model.fixture_selection import (
+    CustomFixtureDef,
     EnabledCapability,
     FixtureSelection,
     FixtureSelectionEntry,
@@ -48,6 +51,18 @@ logger = getLogger(__name__)
 # property-cue filter has no equivalent for. Leave them unconnected so the
 # adapter's own fallback (global brightness, const mixin, const offset) kicks in.
 _SKIPPED_DIMMER_SUFFIXES = frozenset({"mixin", "offset", "input_method", "input_method_mixin"})
+
+
+# Default identifiers for the optional Dimmer-Director routing produced when
+# ``build_property_cue_scene`` is called with ``use_dimmer_director=True``.
+_DD_MOCK_FIXTURE_NAME = "Director Dimmer"
+_DD_FILTER_ID = "DimmerDirector"
+_DD_GROUP_NAME = "main"
+# Marker on the PCF's ``filter_configurations`` so
+# :meth:`PropertyBasedCueFilter._capabilities_or_all_enabled` knows to hide
+# ``dimmer`` from real fixtures' capability sets. Flag survives show-file
+# round-trips because ``filter_configurations`` is persisted verbatim.
+_DD_MODE_CONFIG_KEY = "dimmer-director-mode"
 
 
 # Per-capability-type map onto the property-cue compiler's local output names.
@@ -82,6 +97,7 @@ def build_property_cue_scene(
     *,
     cue_names: Sequence[str] = (),
     enabled_capabilities: set[EnabledCapability] | None = None,
+    use_dimmer_director: bool = False,
 ) -> Scene:
     """Create a scene wired for property-based cue control.
 
@@ -101,6 +117,13 @@ def build_property_cue_scene(
             editor afterwards).
         enabled_capabilities: Capabilities to expose on the cue filter. Defaults
             to the union discovered from ``fixtures``.
+        use_dimmer_director: When ``True``, inserts a
+            :class:`DimmerDirectorFilter` between the PCF and the per-fixture
+            universe outputs. The PCF gains a single custom "mock" fixture
+            whose ``__brightness`` output drives the dimmer-director's group
+            input; the director's grid outputs feed each fixture's ``dimmer_0``
+            port. Real fixtures lose their PCF ``__brightness`` output so the
+            cue editor exposes exactly one brightness slider.
 
     Returns:
         The newly created and registered scene.
@@ -139,6 +162,14 @@ def build_property_cue_scene(
         ],
         enabled_capabilities=set(enabled_capabilities),
     )
+    # Dimmer-director routing extends the PCF's fixture selection (adds a
+    # custom mock fixture) and flags the filter configuration BEFORE the
+    # first ``_rebuild_io`` so the compile pass that follows sees the final
+    # fixture set. Returns ``{fixture_uuid: dd_output_ref}`` for the caller
+    # to override per-fixture dimmer wiring with.
+    dd_refs: dict[str, str] = {}
+    if use_dimmer_director and fixtures:
+        dd_refs = _attach_dimmer_director(scene, pcf, fixtures)
     for name in cue_names:
         pcf.property_model.cues.append(
             PropertyCue(
@@ -169,7 +200,12 @@ def build_property_cue_scene(
         _seed_color_wheel_adapter_configs(uvf, fixture)
         scene.append_filter(uvf, filter_page_index=0)
         prefix = _fixture_prefix(fixture, name_map)
-        _wire_universe_vfilter(scene, pcf, uvf, fixture, prefix)
+        override_ref = dd_refs.get(str(fixture.uuid))
+        _wire_universe_vfilter(
+            scene, pcf, uvf, fixture, prefix,
+            dimmer_source_override=override_ref,
+            dimmer_source_dt=DataType.DT_16_BIT if override_ref else None,
+        )
 
     scene.pages[0].sort()
     # Now that every filter and every link is in place, tell the editor to open
@@ -278,8 +314,18 @@ def _wire_universe_vfilter(
     uvf: UniverseVFilter,
     fixture: UsedFixture,
     prefix: str,
+    *,
+    dimmer_source_override: str | None = None,
+    dimmer_source_dt: DataType | None = None,
 ) -> None:
-    """Wire every ``UniverseVFilter`` input that has a matching PCF output."""
+    """Wire every ``UniverseVFilter`` input that has a matching PCF output.
+
+    When ``dimmer_source_override`` is supplied, the ``dimmer_0`` port is wired
+    from that filter output reference (its data type being
+    ``dimmer_source_dt``) instead of from the PCF's ``__brightness`` output —
+    used by the dimmer-director routing to interpose a ``DimmerDirectorFilter``
+    between the PCF and the fixture's dimmer input.
+    """
     pcf_outputs = pcf.out_data_types
     pcf_id = pcf.filter_id
 
@@ -290,6 +336,21 @@ def _wire_universe_vfilter(
     gobo_rotation_counter = 0
 
     for port_name, port_dt in list(uvf.in_data_types.items()):
+        if port_name == "dimmer_0" and dimmer_source_override is not None:
+            if dimmer_source_dt == port_dt:
+                uvf.channel_links[port_name] = dimmer_source_override
+            else:
+                adapter_ref = _insert_type_adapter(
+                    scene,
+                    source_dt=dimmer_source_dt,
+                    target_dt=port_dt,
+                    source_ref=dimmer_source_override,
+                    adapter_id=f"{uvf.filter_id}__adapt_dimmer_0",
+                )
+                if adapter_ref is not None:
+                    uvf.channel_links[port_name] = adapter_ref
+            continue
+
         source_local = _match_adapter_port_to_pcf_local(port_name)
         if source_local is None and port_name in channel_lookup:
             source_local, port_offsets = _capability_local_for_channel(
@@ -323,6 +384,74 @@ def _wire_universe_vfilter(
         )
         if adapter_ref is not None:
             uvf.channel_links[port_name] = adapter_ref
+
+
+def _attach_dimmer_director(
+    scene: Scene,
+    pcf: PropertyBasedCueFilter,
+    fixtures: Sequence[UsedFixture],
+) -> dict[str, str]:
+    """Attach a DimmerDirector between the PCF mock input and per-fixture dimmer outputs.
+
+    Mutates ``pcf.property_model.fixture_selection`` to append one custom
+    mock fixture (whose PCF ``__brightness`` output drives the director), sets
+    the ``dimmer-director-mode`` marker on the PCF so the compiler hides
+    ``dimmer`` from real fixtures, builds a single-group director sized
+    ``x = len(fixtures), y = z = 1`` and wires PCF → director. Returns
+    ``{fixture_uuid: dd_output_ref}`` so :func:`_wire_universe_vfilter` can
+    override each fixture's ``dimmer_0`` port.
+    """
+    mock_id = uuid.uuid4().hex
+    selection = pcf.property_model.fixture_selection
+    selection.custom_fixtures.append(
+        CustomFixtureDef(id=mock_id, name=_DD_MOCK_FIXTURE_NAME),
+    )
+    selection.entries.append(
+        FixtureSelectionEntry(kind=SelectionEntryKind.CUSTOM, id=mock_id),
+    )
+    # The mock fixture only auto-emits dimmer/color via ``BoardFixtureInfo``,
+    # but ``default_specs_for_fixtures`` intersects with the globally enabled
+    # capability set. Make sure DIMMER stays enabled or the mock's brightness
+    # output would never materialise.
+    selection.enabled_capabilities.add(EnabledCapability.DIMMER)
+
+    pcf.filter_configurations[_DD_MODE_CONFIG_KEY] = "true"
+
+    dd = construct_filter_instance(
+        scene=scene,
+        filter_id=_DD_FILTER_ID,
+        filter_type=FilterTypeEnumeration.FILTER_DIMMER_DIRECTOR,
+        pos=(200.0, -200.0),
+    )
+    dd.add_group(_DD_GROUP_NAME)
+    dd.update_group(
+        0,
+        DimmerGroup(name=_DD_GROUP_NAME, x=len(fixtures), y=1, z=1),
+    )
+    group_port = sanitize_channel_name(_DD_GROUP_NAME)
+
+    # PCF's custom-fixture prefix matches the name map (may collide-dedup),
+    # not the raw display name — look it up so sanitisation stays consistent.
+    name_map = pcf._build_fixture_name_map()
+    mock_prefix = sanitize_channel_name(name_map.get(mock_id, _DD_MOCK_FIXTURE_NAME)).rstrip("_")
+    pcf_brightness_ref = f"{pcf.filter_id}:{mock_prefix}__brightness"
+    adapter_ref = _insert_type_adapter(
+        scene,
+        source_dt=DataType.DT_DOUBLE,
+        target_dt=DataType.DT_16_BIT,
+        source_ref=pcf_brightness_ref,
+        adapter_id=f"{dd.filter_id}__pcf_in_adapt",
+    )
+    if adapter_ref is not None:
+        dd.channel_links[group_port] = adapter_ref
+
+    dd.serialize_to_configuration()
+    scene.append_filter(dd, filter_page_index=0)
+
+    return {
+        str(fx.uuid): f"{dd.filter_id}:{group_port}_{i}_0_0"
+        for i, fx in enumerate(fixtures)
+    }
 
 
 def _match_adapter_port_to_pcf_local(port_name: str) -> str | None:
@@ -428,15 +557,22 @@ def _insert_type_adapter(
     source_ref: str,
     adapter_id: str,
 ) -> str | None:
-    """Insert a FLOAT→8/16-bit range adapter and return its output reference.
+    """Insert a FLOAT→8/16-bit or 16bit→8bit range adapter and return its output reference.
 
     Returns ``None`` when the (source, target) pair is not one we know how to
     bridge; the caller leaves the universe input unconnected in that case.
     """
+    output_port = "value"
     if source_dt == DataType.DT_DOUBLE and target_dt == DataType.DT_8_BIT:
         adapter_type = FilterTypeEnumeration.FILTER_ADAPTER_FLOAT_TO_8BIT_RANGE
     elif source_dt == DataType.DT_DOUBLE and target_dt == DataType.DT_16_BIT:
         adapter_type = FilterTypeEnumeration.FILTER_ADAPTER_FLOAT_TO_16BIT_RANGE
+    elif source_dt == DataType.DT_16_BIT and target_dt == DataType.DT_8_BIT:
+        # ``FILTER_ADAPTER_16BIT_TO_DUAL_8BIT`` splits 16bit into MSB/LSB on
+        # ``value_coarse`` / ``value_fine``. For an 8-bit dimmer sink the
+        # coarse byte is the correct downsample.
+        adapter_type = FilterTypeEnumeration.FILTER_ADAPTER_16BIT_TO_DUAL_8BIT
+        output_port = "value_coarse"
     else:
         logger.warning("No type adapter configured for %s -> %s", source_dt, target_dt)
         return None
@@ -448,4 +584,4 @@ def _insert_type_adapter(
     )
     adapter.channel_links["value_in"] = source_ref
     scene.append_filter(adapter, filter_page_index=0)
-    return f"{adapter.filter_id}:value"
+    return f"{adapter.filter_id}:{output_port}"

@@ -136,6 +136,16 @@ class TheaterSceneWizard(QWizard):
         layout = QVBoxLayout()
         capability_list = QListWidget(page)
         layout.addWidget(capability_list)
+        self._use_dimmer_director_cb = QCheckBox(
+            "Route dimmer through Dimmer Director", page,
+        )
+        self._use_dimmer_director_cb.setToolTip(
+            "Insert a Dimmer Director between the property-cue filter and the "
+            "fixtures' dimmer inputs. The cue editor will expose a single "
+            '"Director Dimmer" mock fixture whose brightness feeds the '
+            "director; effect curves fan across the selected fixtures.",
+        )
+        layout.addWidget(self._use_dimmer_director_cb)
         page.setLayout(layout)
         return page, capability_list
 
@@ -233,6 +243,12 @@ class TheaterSceneWizard(QWizard):
         html.append("</ul>")
         html.append("<b>Enabled capabilities:</b> ")
         html.append(", ".join(sorted(c.value for c in caps)) or "(none)")
+        html.append("<br /><b>Dimmer routing:</b> ")
+        html.append(
+            "Dimmer Director"
+            if self._use_dimmer_director_cb.isChecked()
+            else "Property cue filter"
+        )
         html.append("<br /><br /><b>Cues:</b><ol>")
         html.extend(f"<li>{name}</li>" for name in cue_names)
         html.append("</ol>")
@@ -260,6 +276,7 @@ class TheaterSceneWizard(QWizard):
                 fixtures,
                 cue_names=cue_names,
                 enabled_capabilities=caps,
+                use_dimmer_director=self._use_dimmer_director_cb.isChecked(),
             )
         finally:
             pn.current_step_number += 1

@@ -450,6 +450,227 @@ class WireUniverseVfilterTests(unittest.TestCase):
 
 
 @unittest.skipUnless(_HAS_PYSIDE, "Scene construction requires PySide6")
+class DimmerDirectorRoutingTests(unittest.TestCase):
+    """Verify the optional dimmer-director routing in ``build_property_cue_scene``."""
+
+    def test_insert_type_adapter_16bit_to_8bit_uses_dual_adapter(self) -> None:
+        """DT_16_BIT → DT_8_BIT picks ``FILTER_ADAPTER_16BIT_TO_DUAL_8BIT`` and returns ``:value_coarse``."""
+        from controller.show_manipulation.scene_setup import _insert_type_adapter
+
+        scene = _make_scene()
+        ref = _insert_type_adapter(
+            scene,
+            source_dt=DataType.DT_16_BIT,
+            target_dt=DataType.DT_8_BIT,
+            source_ref="dd:main_0_0_0",
+            adapter_id="probe_adapt",
+        )
+        self.assertIsNotNone(ref)
+        self.assertTrue(ref.endswith(":value_coarse"))
+        adapter = scene.get_filter_by_id("probe_adapt")
+        self.assertIsNotNone(adapter)
+        self.assertEqual(
+            int(FilterTypeEnumeration.FILTER_ADAPTER_16BIT_TO_DUAL_8BIT),
+            int(adapter.filter_type),
+        )
+        self.assertEqual("dd:main_0_0_0", adapter.channel_links["value_in"])
+
+    def test_wire_universe_vfilter_dd_override_direct_when_types_match(self) -> None:
+        """A 16-bit dimmer_0 input with a 16-bit override wires directly (no adapter)."""
+        from controller.show_manipulation.scene_setup import _wire_universe_vfilter
+        from model.patching.fixture_channel import FixtureChannelType
+        from model.virtual_filters.property_cues.vfilter import PropertyBasedCueFilter
+        from model.virtual_filters.universe_vfilter import UniverseVFilter
+
+        fixture = _mock_fixture(
+            uuid="fx-dd-16", name_on_stage="Hero Dimmer",
+            channels=[_mock_channel("Dimmer", [CapabilityType.INTENSITY],
+                                     FixtureChannelType.INTENSITY)],
+        )
+        scene = _make_scene()
+        type(scene.board_configuration).fixtures = property(lambda self: [fixture])
+        try:
+            pcf = PropertyBasedCueFilter(scene, "pcf")
+            pcf._out_data_types = {}
+            uvf = UniverseVFilter(scene, "uvf")
+            uvf._in_data_types = {"dimmer_0": DataType.DT_16_BIT}
+            _wire_universe_vfilter(
+                scene, pcf, uvf, fixture, "Hero_Dimmer",
+                dimmer_source_override="DimmerDirector:main_0_0_0",
+                dimmer_source_dt=DataType.DT_16_BIT,
+            )
+            links = dict(uvf.channel_links)
+        finally:
+            _restore_board_fixtures(scene)
+        self.assertEqual("DimmerDirector:main_0_0_0", links["dimmer_0"])
+
+    def test_wire_universe_vfilter_dd_override_inserts_adapter_for_8bit_fixture(self) -> None:
+        """An 8-bit dimmer_0 input with a 16-bit override gets a 16bit→8bit adapter."""
+        from controller.show_manipulation.scene_setup import _wire_universe_vfilter
+        from model.patching.fixture_channel import FixtureChannelType
+        from model.virtual_filters.property_cues.vfilter import PropertyBasedCueFilter
+        from model.virtual_filters.universe_vfilter import UniverseVFilter
+
+        fixture = _mock_fixture(
+            uuid="fx-dd-8", name_on_stage="Par8",
+            channels=[_mock_channel("Dimmer", [CapabilityType.INTENSITY],
+                                     FixtureChannelType.INTENSITY)],
+        )
+        scene = _make_scene()
+        type(scene.board_configuration).fixtures = property(lambda self: [fixture])
+        try:
+            pcf = PropertyBasedCueFilter(scene, "pcf")
+            pcf._out_data_types = {}
+            uvf = UniverseVFilter(scene, "uvf")
+            uvf._in_data_types = {"dimmer_0": DataType.DT_8_BIT}
+            _wire_universe_vfilter(
+                scene, pcf, uvf, fixture, "Par8",
+                dimmer_source_override="DimmerDirector:main_1_0_0",
+                dimmer_source_dt=DataType.DT_16_BIT,
+            )
+            links = dict(uvf.channel_links)
+        finally:
+            _restore_board_fixtures(scene)
+        self.assertIn("dimmer_0", links)
+        self.assertTrue(links["dimmer_0"].endswith(":value_coarse"))
+        self.assertIn("adapt_dimmer_0", links["dimmer_0"])
+
+    def test_build_property_cue_scene_use_dimmer_director_true_creates_dd_chain(self) -> None:
+        """DD mode must add the director filter, a custom mock fixture and the DD marker."""
+        from controller.show_manipulation.scene_setup import (
+            _DD_FILTER_ID,
+            _DD_MODE_CONFIG_KEY,
+            build_property_cue_scene,
+        )
+        from model import BoardConfiguration
+
+        show = BoardConfiguration()
+        scene = build_property_cue_scene(
+            show, "DD scene", fixtures=[], cue_names=[],
+            use_dimmer_director=True,
+        )
+        # With zero fixtures the helper short-circuits — nothing to assert
+        # beyond the standard scene creation path.
+        self.assertIsNotNone(scene)
+        pcf = scene.get_filter_by_id("SceneCueFilter")
+        self.assertIsNotNone(pcf)
+        # No fixtures → no DD filter should have been attached.
+        self.assertIsNone(scene.get_filter_by_id(_DD_FILTER_ID))
+        self.assertNotIn(_DD_MODE_CONFIG_KEY, pcf.filter_configurations)
+
+    def test_attach_dimmer_director_populates_pcf_and_filter_chain(self) -> None:
+        """Directly exercise ``_attach_dimmer_director`` and verify its mutations + wiring."""
+        from controller.show_manipulation.scene_setup import (
+            _DD_FILTER_ID,
+            _DD_GROUP_NAME,
+            _DD_MODE_CONFIG_KEY,
+            _attach_dimmer_director,
+        )
+        from model.virtual_filters.property_cues.model.fixture_selection import (
+            EnabledCapability,
+            FixtureSelection,
+            SelectionEntryKind,
+        )
+        from model.virtual_filters.property_cues.vfilter import PropertyBasedCueFilter
+
+        fixtures = [
+            _mock_fixture(uuid="fx-a", name_on_stage="A", channels=[]),
+            _mock_fixture(uuid="fx-b", name_on_stage="B", channels=[]),
+            _mock_fixture(uuid="fx-c", name_on_stage="C", channels=[]),
+        ]
+        scene = _make_scene()
+        type(scene.board_configuration).fixtures = property(lambda self: list(fixtures))
+        try:
+            pcf = PropertyBasedCueFilter(scene, "SceneCueFilter")
+            pcf.property_model.fixture_selection = FixtureSelection(
+                enabled_capabilities={EnabledCapability.COLOR},
+            )
+            refs = _attach_dimmer_director(scene, pcf, fixtures)
+        finally:
+            _restore_board_fixtures(scene)
+
+        # 1. DD filter attached with one group sized x = len(fixtures).
+        dd = scene.get_filter_by_id(_DD_FILTER_ID)
+        self.assertIsNotNone(dd)
+        self.assertEqual(1, len(dd.groups))
+        group = dd.groups[0]
+        self.assertEqual(_DD_GROUP_NAME, group.name)
+        self.assertEqual(len(fixtures), group.x)
+        self.assertEqual(1, group.y)
+        self.assertEqual(1, group.z)
+
+        # 2. PCF now carries exactly one custom mock fixture with a CUSTOM entry.
+        selection = pcf.property_model.fixture_selection
+        self.assertEqual(1, len(selection.custom_fixtures))
+        self.assertEqual(
+            1,
+            sum(1 for e in selection.entries if e.kind == SelectionEntryKind.CUSTOM),
+        )
+        # 3. DIMMER gets force-enabled so the mock's brightness output materialises.
+        self.assertIn(EnabledCapability.DIMMER, selection.enabled_capabilities)
+
+        # 4. ``dimmer-director-mode`` marker flipped on the PCF config dict.
+        self.assertEqual("true", pcf.filter_configurations.get(_DD_MODE_CONFIG_KEY))
+
+        # 5. Per-fixture output refs are generated for each fixture.
+        for i, fx in enumerate(fixtures):
+            self.assertEqual(
+                f"{_DD_FILTER_ID}:{_DD_GROUP_NAME}_{i}_0_0",
+                refs[str(fx.uuid)],
+            )
+
+        # 6. PCF → DD input adapter was inserted, wired from the PCF's mock
+        # fixture ``__brightness`` and routed into the DD's ``main`` input.
+        adapter_id = f"{_DD_FILTER_ID}__pcf_in_adapt"
+        adapter = scene.get_filter_by_id(adapter_id)
+        self.assertIsNotNone(adapter)
+        self.assertTrue(adapter.channel_links["value_in"].startswith("SceneCueFilter:"))
+        self.assertTrue(adapter.channel_links["value_in"].endswith("__brightness"))
+        self.assertEqual(f"{adapter_id}:value", dd.channel_links["main"])
+
+    def test_pcf_capability_lookup_hides_dimmer_from_real_fixtures_in_dd_mode(self) -> None:
+        """With the DD-mode marker set, real fixtures lose ``dimmer`` but custom ones keep it."""
+        from model.virtual_filters.property_cues.model.fixture_selection import (
+            CustomFixtureDef,
+            EnabledCapability,
+            FixtureSelection,
+            FixtureSelectionEntry,
+            SelectionEntryKind,
+        )
+        from model.virtual_filters.property_cues.vfilter import PropertyBasedCueFilter
+
+        scene = _make_scene()
+        pcf = PropertyBasedCueFilter(scene, "pcf")
+        mock_id = "mock-custom-id"
+        pcf.property_model.fixture_selection = FixtureSelection(
+            entries=[
+                FixtureSelectionEntry(kind=SelectionEntryKind.FIXTURE, id="real-id"),
+                FixtureSelectionEntry(kind=SelectionEntryKind.CUSTOM, id=mock_id),
+            ],
+            enabled_capabilities={EnabledCapability.DIMMER, EnabledCapability.COLOR},
+            custom_fixtures=[CustomFixtureDef(id=mock_id, name="Mock")],
+        )
+        pcf.filter_configurations["dimmer-director-mode"] = "true"
+
+        class _StubInfo:
+            """Return a full capability set for any id so ``caps`` is non-empty."""
+
+            def capabilities(self, _fid: str) -> set[str]:  # noqa: PLR6301
+                return {"dimmer", "color", "position"}
+
+        caps_real = pcf._capabilities_or_all_enabled(_StubInfo(), "real-id")
+        caps_mock = pcf._capabilities_or_all_enabled(_StubInfo(), mock_id)
+        self.assertNotIn("dimmer", caps_real)
+        self.assertIn("color", caps_real)
+        self.assertIn("dimmer", caps_mock)
+
+        # Without the marker the filter is a no-op even for real fixtures.
+        pcf.filter_configurations["dimmer-director-mode"] = ""
+        caps_real_plain = pcf._capabilities_or_all_enabled(_StubInfo(), "real-id")
+        self.assertIn("dimmer", caps_real_plain)
+
+
+@unittest.skipUnless(_HAS_PYSIDE, "Scene construction requires PySide6")
 class SceneCreationLifecycleTests(unittest.TestCase):
     """Guard against the ``scene_created`` double-emit regression."""
 

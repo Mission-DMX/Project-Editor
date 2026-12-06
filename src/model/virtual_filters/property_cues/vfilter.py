@@ -148,9 +148,23 @@ class PropertyBasedCueFilter(PreviewFilter):
         Falls back to the model's enabled capability set when the fixture
         can't be located so headless tests still see output terminals for
         every capability they ticked.
+
+        When the ``dimmer-director-mode`` marker is set on this filter's
+        configuration (produced by the Theater Scene Wizard's dimmer-director
+        routing), ``dimmer`` is stripped from real fixtures' capability set so
+        the compiler does not emit per-fixture ``__brightness`` outputs — only
+        the custom mock fixture publishes a brightness channel, which feeds
+        the external dimmer director.
         """
         caps = info.capabilities(fixture_id)
         if caps:
+            if self._filter_configurations.get("dimmer-director-mode", "") == "true":
+                custom_ids = {
+                    cf.id
+                    for cf in self._property_model.fixture_selection.custom_fixtures
+                }
+                if fixture_id not in custom_ids:
+                    caps = caps - {"dimmer"}
             return caps
         return {cap.value for cap in self._property_model.fixture_selection.enabled_capabilities}
 
