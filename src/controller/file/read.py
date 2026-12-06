@@ -28,8 +28,10 @@ from model.media_assets.registry import clear as clear_media_registry
 from model.ofl.fixture import load_fixture, make_used_fixture
 from model.ofl.fixture_not_found_exception import FixtureDefNotFoundError
 from model.scene import FilterPage
+from model.universe_address import describe_address, find_conflicting_universe
 from utility import resource_path
 from view.dialogs import ExceptionsDialog
+from view.dialogs.universe_dialog import UniverseDialog
 from view.show_mode.player.external_ui_windows import update_window_count
 from view.show_mode.show_ui_widgets import WIDGET_LIBRARY, filter_to_ui_widget
 
@@ -585,12 +587,54 @@ def _parse_universe(universe_element: ET.Element, board_configuration: BoardConf
         id=universe_id, physical_location=physical, remote_location=artnet, ftdi_dongle=ftdi
     )
 
+    universe_proto = _resolve_duplicate_universe_address(universe_proto, board_configuration, name)
+    if universe_proto is None:
+        logger.warning(
+            "Skipping universe id=%s name=%s: duplicate address not resolved by user.",
+            universe_id, name,
+        )
+        return
+
     universe = Universe(universe_proto)
     universe.name = name
     universe.description = description
 
     if patching := universe_element.find("patching"):
         _parse_patching(board_configuration, patching, universe_id)
+
+
+def _resolve_duplicate_universe_address(
+    universe_proto: proto.UniverseControl_pb2.Universe,
+    board_configuration: BoardConfiguration,
+    loaded_name: str,
+) -> proto.UniverseControl_pb2.Universe | None:
+    """Prompt the user for a new address if ``universe_proto`` collides with a loaded universe.
+
+    Returns the (possibly edited) proto to use, or ``None`` if the user cancels
+    and the universe should be skipped entirely.
+    """
+    conflict = find_conflicting_universe(board_configuration, universe_proto)
+    if conflict is None:
+        return universe_proto
+
+    display_name = loaded_name or f"id {universe_proto.id}"
+    while conflict is not None:
+        QMessageBox.warning(
+            None,
+            "Duplicate universe address in show file",
+            (
+                f"The show file assigns universe '{display_name}' the output address "
+                f"{describe_address(universe_proto)}, which is already claimed by "
+                f"universe '{conflict.name}' (id {conflict.id}). "
+                "Please pick a different address for the universe being loaded."
+            ),
+        )
+        dialog = UniverseDialog(universe_proto)
+        if not dialog.exec():
+            return None
+        universe_proto = dialog.output
+        conflict = find_conflicting_universe(board_configuration, universe_proto)
+    return universe_proto
 
 
 def _parse_physical_location(location_element: ET.Element) -> int:
