@@ -144,7 +144,11 @@ def execute_board_configuration(bc: BoardConfiguration, cycles: int = 25, record
         # parallel pytest-xdist workers do not fight over port 6454. Universe
         # registration, filter execution and ``REQUEST_DMX_DATA`` all keep
         # working — the tests only need the IPC socket, not real DMX output.
-        [FISH_EXEC_PATH, "-s", socket_path, "--disable-dmx-out"],
+        # ``-v`` enables fish's ``spdlog::debug`` output. The startup probe below
+        # waits for a ``[debug]`` line ("Entering ev defloop") — without ``-v``
+        # fish stays at info level, the probe never matches, and ``readline`` on
+        # an idle pipe blocks forever (deadline is only checked between lines).
+        [FISH_EXEC_PATH, "-s", socket_path, "--disable-dmx-out", "-v"],
         stdout=subprocess.PIPE,
         stdin=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -233,7 +237,7 @@ def execute_board_configuration(bc: BoardConfiguration, cycles: int = 25, record
     del nm
     del application
     try:
-        process.stdin.write("k\n")
+        process.stdin.write("stop\n")
         process.stdin.flush()
     except (BrokenPipeError, ValueError):
         # Fish already exited (likely crashed); fall through to communicate()/kill.
