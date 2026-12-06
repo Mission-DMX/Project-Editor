@@ -70,6 +70,10 @@ class EventListItemWidget(QWidget):
         layout.addWidget(self._trigger_type_combo)
         self.setLayout(layout)
 
+    def set_name(self, new_name: str) -> None:
+        """Replace the displayed event name (used when syncing from the global rename table)."""
+        self._name_edit.setText(new_name)
+
     def _on_name_editing_finished(self) -> None:
         # ";" separates event names in the serialized configuration and must therefore
         # not be part of a name. Empty names are replaced by a placeholder.
