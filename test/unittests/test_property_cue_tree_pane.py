@@ -657,5 +657,108 @@ class PropertyCueEditorIntegrationTests(unittest.TestCase):
         self.assertIsInstance(editor._property_pane, PropertyPane)
 
 
+class DistributionWarningTest(unittest.TestCase):
+    """Verify the Distribution widget surfaces step-overrun warnings."""
+
+    def setUp(self) -> None:
+        if not _HAS_PYSIDE:
+            self.skipTest("PySide6 is not available")
+
+    def test_warning_fires_when_stagger_span_exceeds_step(self) -> None:
+        """A PHASE_LINEAR span larger than the step duration shows red text."""
+        from model.virtual_filters.property_cues.distribution import (
+            Distribution, DistributionMethod,
+        )
+        from view.show_mode.editor.node_editor_widgets.property_cue_editor.editors._common import (
+            DistributionControls,
+        )
+        controls = DistributionControls()
+        controls.set_distribution(Distribution(
+            method=DistributionMethod.PHASE_LINEAR, phase_offset=1.0, amplitude=1.0,
+        ))
+        # 6 fixtures × 1 s/fixture = 5 s span; step is 1 s → warning on.
+        controls.set_context(step_duration_seconds=1.0, child_count=6)
+        self.assertFalse(controls._warning.isHidden())
+        self.assertIn("5.000s", controls._warning.text())
+
+    def test_warning_clears_when_span_fits(self) -> None:
+        """The warning goes away as soon as step_duration catches up."""
+        from model.virtual_filters.property_cues.distribution import (
+            Distribution, DistributionMethod,
+        )
+        from view.show_mode.editor.node_editor_widgets.property_cue_editor.editors._common import (
+            DistributionControls,
+        )
+        controls = DistributionControls()
+        controls.set_distribution(Distribution(
+            method=DistributionMethod.PHASE_LINEAR, phase_offset=1.0, amplitude=1.0,
+        ))
+        controls.set_context(step_duration_seconds=1.0, child_count=6)
+        self.assertFalse(controls._warning.isHidden())
+        controls.set_context(step_duration_seconds=10.0, child_count=6)
+        self.assertTrue(controls._warning.isHidden())
+
+    def test_warning_hidden_for_constant_distribution(self) -> None:
+        """CONSTANT never staggers, so the warning never fires."""
+        from model.virtual_filters.property_cues.distribution import (
+            Distribution, DistributionMethod,
+        )
+        from view.show_mode.editor.node_editor_widgets.property_cue_editor.editors._common import (
+            DistributionControls,
+        )
+        controls = DistributionControls()
+        controls.set_distribution(Distribution(method=DistributionMethod.CONSTANT))
+        controls.set_context(step_duration_seconds=1.0, child_count=100)
+        self.assertTrue(controls._warning.isHidden())
+
+    def test_warning_hidden_for_single_child(self) -> None:
+        """A single-fixture selection has no stagger to warn about."""
+        from model.virtual_filters.property_cues.distribution import (
+            Distribution, DistributionMethod,
+        )
+        from view.show_mode.editor.node_editor_widgets.property_cue_editor.editors._common import (
+            DistributionControls,
+        )
+        controls = DistributionControls()
+        controls.set_distribution(Distribution(
+            method=DistributionMethod.PHASE_LINEAR, phase_offset=1.0, amplitude=1.0,
+        ))
+        controls.set_context(step_duration_seconds=0.025, child_count=1)
+        self.assertTrue(controls._warning.isHidden())
+
+
+class PropertyEditorLayoutTest(unittest.TestCase):
+    """Apply + Remove buttons live at the top of the editor tab."""
+
+    def setUp(self) -> None:
+        if not _HAS_PYSIDE:
+            self.skipTest("PySide6 is not available")
+
+    def test_action_row_is_first_above_mode_toggle(self) -> None:
+        """The outer layout places Apply/Remove above the Mode toggle."""
+        from view.show_mode.editor.node_editor_widgets.property_cue_editor.editors._common import (
+            ModeToggle,
+        )
+        from view.show_mode.editor.node_editor_widgets.property_cue_editor.editors.dimmer_editor import (
+            DimmerEditor,
+        )
+        model = _make_model(["F1"], [[("s0", 40, 0)]])
+        editor = DimmerEditor(model)
+        outer = editor._outer
+        # Item 0 is the action row (QHBoxLayout containing Apply + Remove).
+        action_item = outer.itemAt(0)
+        self.assertIsNotNone(action_item.layout())
+        buttons = [
+            action_item.layout().itemAt(i).widget()
+            for i in range(action_item.layout().count())
+            if action_item.layout().itemAt(i).widget() is not None
+        ]
+        from PySide6.QtWidgets import QPushButton
+        labels = [b.text() for b in buttons if isinstance(b, QPushButton)]
+        self.assertEqual(["Apply", "Remove assignment"], labels)
+        # The ModeToggle widget appears AFTER the action row.
+        self.assertIsInstance(outer.itemAt(1).widget(), ModeToggle)
+
+
 if __name__ == "__main__":
     unittest.main()

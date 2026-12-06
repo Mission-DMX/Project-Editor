@@ -40,12 +40,13 @@ def _compile_template(env: Environment, expression: str) -> object:
 
 
 def clear_template_cache() -> None:
-    """Drop every cached Jinja template.
+    """Drop every cached Jinja template and warning expression.
 
     Called from :func:`reload_preset_library` so a saved edit to a preset
     doesn't continue to render the pre-edit expressions out of the cache.
     """
     _TEMPLATE_CACHE.clear()
+    _EXPRESSION_CACHE.clear()
 
 if TYPE_CHECKING:
     from jinja2 import Environment
@@ -129,6 +130,85 @@ def evaluate_preset(
     for requests in results.values():
         requests.sort()
     return results
+
+
+def evaluate_warnings(
+    preset: EffectPreset,
+    hint_values: dict[str, float | int | str],
+    step_duration_seconds: float,
+    child_count: int,
+) -> list[str]:
+    """Render every warning on ``preset`` whose ``when`` is truthy to its message.
+
+    Shared with the property-cue editor so operator mistakes (e.g. the
+    stagger span overrunning a step) surface in red next to the preset
+    panel. Both ``when`` and ``message`` receive ``step_duration_seconds``,
+    ``child_count`` and every merged hint value as named Jinja variables.
+
+    ``when`` is evaluated as a Jinja expression (via
+    :meth:`Environment.compile_expression`) so authors can write a bare
+    boolean like ``seconds > step_duration_seconds`` without having to wrap
+    it in ``{{ ... }}``. Treating ``when`` as a template would render the
+    literal expression string, which is always truthy: ``"5 > 10"`` is a
+    non-empty string. ``message`` remains a regular template so it can
+    interpolate hint values via ``{{ hint_id }}``.
+
+    Unknown/invalid expressions are logged and skipped so a malformed
+    preset cannot block editing.
+    """
+    if not preset.warnings:
+        return []
+    env = get_math_enabled_jinja_env()
+    merged_hints = _merge_hint_values(preset.hints, hint_values)
+    context: dict[str, object] = {
+        "step_duration_seconds": float(step_duration_seconds),
+        "child_count": int(child_count),
+        **merged_hints,
+    }
+    active: list[str] = []
+    for warning in preset.warnings:
+        try:
+            when_expr = _compile_expression(env, warning.when)
+            is_active = bool(when_expr(**context))
+        except (TemplateError, TypeError, ValueError, ZeroDivisionError) as exc:
+            logger.warning(
+                "Preset %r: failed to evaluate warning when %r: %s",
+                preset.name, warning.when, exc,
+            )
+            continue
+        if not is_active:
+            continue
+        try:
+            message = _compile_template(env, warning.message).render(context)
+        except TemplateError as exc:
+            logger.warning(
+                "Preset %r: failed to render warning message %r: %s",
+                preset.name, warning.message, exc,
+            )
+            continue
+        active.append(message.strip())
+    return active
+
+
+# Separate from ``_TEMPLATE_CACHE`` because the compiled artifact is a
+# callable expression, not a template -- reusing the template cache would
+# require case-splitting on type at every hit.
+_EXPRESSION_CACHE: dict[str, object] = {}
+
+
+def _compile_expression(env: Environment, expression: str) -> object:
+    """Return a cached Jinja expression callable for ``expression``.
+
+    ``Environment.compile_expression`` returns a callable that evaluates
+    the expression with the given context; we cache by expression text so
+    repeated warning checks across keystrokes don't recompile.
+    """
+    cached = _EXPRESSION_CACHE.get(expression)
+    if cached is not None:
+        return cached
+    compiled = env.compile_expression(expression)
+    _EXPRESSION_CACHE[expression] = compiled
+    return compiled
 
 
 def _merge_hint_values(

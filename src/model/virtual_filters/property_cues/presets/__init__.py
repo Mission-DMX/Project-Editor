@@ -7,7 +7,10 @@ The evaluator renders a preset into concrete :class:`KeyframeRequest` streams
 for a given step duration and per-child delay.
 """
 
-from model.virtual_filters.property_cues.presets.evaluator import evaluate_preset
+from model.virtual_filters.property_cues.presets.evaluator import (
+    evaluate_preset,
+    evaluate_warnings,
+)
 from model.virtual_filters.property_cues.presets.loader import (
     builtin_preset_names,
     load_preset_library,
@@ -18,6 +21,7 @@ from model.virtual_filters.property_cues.presets.model import (
     PresetHintSpec,
     PresetHintType,
     PresetKeyFrameEntry,
+    PresetWarning,
 )
 
 __all__ = [
@@ -25,8 +29,10 @@ __all__ = [
     "PresetHintSpec",
     "PresetHintType",
     "PresetKeyFrameEntry",
+    "PresetWarning",
     "builtin_preset_names",
     "evaluate_preset",
+    "evaluate_warnings",
     "load_preset_library",
     "reload_preset_library",
 ]

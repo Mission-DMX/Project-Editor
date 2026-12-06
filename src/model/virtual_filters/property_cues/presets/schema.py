@@ -45,6 +45,13 @@ def validate(blob: dict) -> list[str]:
         else:
             for index, entry in enumerate(kf_requests):
                 errors.extend(_validate_kf_entry(entry, index))
+    warnings = blob.get("warnings")
+    if warnings is not None:
+        if not isinstance(warnings, list):
+            errors.append("Field 'warnings' must be an array.")
+        else:
+            for index, entry in enumerate(warnings):
+                errors.extend(_validate_warning(entry, index))
     return errors
 
 
@@ -66,6 +73,22 @@ def _validate_hint(hint: object, index: int) -> list[str]:
         for bound in ("min", "max")
         if bound in hint and not isinstance(hint[bound], (int, float))
     )
+    return errors
+
+
+def _validate_warning(entry: object, index: int) -> list[str]:
+    prefix = f"warnings[{index}]"
+    if not isinstance(entry, dict):
+        return [f"{prefix} must be an object."]
+    errors: list[str] = [
+        f"{prefix} missing required field '{key}'."
+        for key in ("when", "message")
+        if key not in entry
+    ]
+    if "when" in entry and not isinstance(entry["when"], str):
+        errors.append(f"{prefix}.when must be a string expression.")
+    if "message" in entry and not isinstance(entry["message"], str):
+        errors.append(f"{prefix}.message must be a string template.")
     return errors
 
 

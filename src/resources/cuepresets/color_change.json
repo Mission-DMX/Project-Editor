@@ -20,5 +20,15 @@
         "color": "{{ color_b }}"
       }
     }
+  ],
+  "warnings": [
+    {
+      "when": "seconds > step_duration_seconds",
+      "message": "Full colour cycle takes {{ seconds }} s but the step is only {{ step_duration_seconds }} s; the colour will not return to color_a before the next step takes over."
+    },
+    {
+      "when": "color_a == color_b",
+      "message": "color_a and color_b are identical ({{ color_a }}); no visible colour change."
+    }
   ]
 }

@@ -63,6 +63,29 @@ class PropertyEditorBase(QWidget):
         self._node_paths: list[str] = [""]
 
         self._outer = QVBoxLayout()
+
+        # Apply + Remove are docked to the top-right on every property tab
+        # so they stay in thumb's reach on small screens. Keeping them above
+        # the Mode toggle also means the user can always find them without
+        # scrolling the inner panels (preset hints + distribution + warning
+        # label can push the tab tall enough for a bottom-row button to fall
+        # off a half-height editor pane).
+        action_row = QHBoxLayout()
+        action_row.addStretch(1)
+        self._apply_button = QPushButton("Apply")
+        self._apply_button.clicked.connect(self._on_apply)
+        action_row.addWidget(self._apply_button)
+        # an explicit "Remove assignment" action so the user can undo a
+        # mis-authored property-pane value without re-running the wizard.
+        self._remove_button = QPushButton("Remove assignment")
+        self._remove_button.setToolTip(
+            "Drop this (step, node, property) assignment so the fixture "
+            "falls back to the compiler's default channel values.",
+        )
+        self._remove_button.clicked.connect(self._on_remove)
+        action_row.addWidget(self._remove_button)
+        self._outer.addLayout(action_row)
+
         self._mode = ModeToggle()
         self._outer.addWidget(self._mode)
 
@@ -93,21 +116,6 @@ class PropertyEditorBase(QWidget):
         transition_row.addWidget(self._transition_combo)
         transition_row.addStretch(1)
         self._outer.addLayout(transition_row)
-
-        action_row = QHBoxLayout()
-        self._apply_button = QPushButton("Apply")
-        self._apply_button.clicked.connect(self._on_apply)
-        action_row.addWidget(self._apply_button)
-        # an explicit "Remove assignment" action so the user can undo a
-        # mis-authored property-pane value without re-running the wizard.
-        self._remove_button = QPushButton("Remove assignment")
-        self._remove_button.setToolTip(
-            "Drop this (step, node, property) assignment so the fixture "
-            "falls back to the compiler's default channel values.",
-        )
-        self._remove_button.clicked.connect(self._on_remove)
-        action_row.addWidget(self._remove_button)
-        self._outer.addLayout(action_row)
         self.setLayout(self._outer)
 
         self._mode.toggled_signal.connect(self._on_mode_toggle)
@@ -134,6 +142,16 @@ class PropertyEditorBase(QWidget):
     def _node_path(self, value: str) -> None:
         """Set the editor to a single-node selection (tests still write to this name)."""
         self._node_paths = [value]
+
+    def set_context(self, step_duration_seconds: float, child_count: int) -> None:
+        """Inform the distribution + preset warnings about the current step/selection.
+
+        The property pane calls this before each :meth:`load` so both
+        children evaluate their warnings against the right step duration
+        and fixture count.
+        """
+        self._distribution.set_context(step_duration_seconds, child_count)
+        self._preset_panel.set_context(step_duration_seconds, child_count)
 
     def load(self, cue_index: int, step_index: int, node_path: str | list[str]) -> None:
         self._cue_index = cue_index

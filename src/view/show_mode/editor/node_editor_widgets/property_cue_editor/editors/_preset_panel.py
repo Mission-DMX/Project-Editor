@@ -10,12 +10,14 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
+    QLabel,
     QLineEdit,
     QPushButton,
     QWidget,
 )
 
 from model.color_hsi import ColorHSI
+from model.virtual_filters.property_cues.presets.evaluator import evaluate_warnings
 from model.virtual_filters.property_cues.presets.loader import load_preset_library
 from model.virtual_filters.property_cues.presets.model import PresetHintType
 from view.show_mode.show_ui_widgets.debug_viz_widgets import ColorLabel
@@ -97,6 +99,17 @@ class PresetPanel(QGroupBox):
         self._hints_container.setLayout(self._hints_layout)
         self._hint_widgets: dict[str, QWidget] = {}
         layout.addRow(self._hints_container)
+        # Operator-facing preset warnings rendered from each preset's
+        # ``warnings[]`` block (Jinja ``when`` + ``message``). Hidden when
+        # no warning is active. Updated whenever the selection, hint values
+        # or editor context (step duration, child count) change.
+        self._warning = QLabel()
+        self._warning.setWordWrap(True)
+        self._warning.setStyleSheet("color: #d04040; font-weight: bold;")
+        self._warning.setVisible(False)
+        layout.addRow(self._warning)
+        self._step_duration_seconds: float = 0.0
+        self._child_count: int = 0
         self.setLayout(layout)
 
     @staticmethod
@@ -123,11 +136,62 @@ class PresetPanel(QGroupBox):
         self._hint_widgets = {}
         preset = self._combo.currentData()
         if preset is None:
+            self._refresh_warning()
             return
         for hint in preset.hints:
             widget = self._build_hint_widget(hint)
             self._hint_widgets[hint.id] = widget
             self._hints_layout.addRow(hint.id, widget)
+            # Any hint value that feeds a Jinja warning expression could flip
+            # a warning on or off; wire each widget's change signal so the
+            # label refreshes as the user dials values in.
+            if isinstance(widget, (JogwheelDoubleSpinBox, JogwheelSpinBox)):
+                widget.valueChanged.connect(self._refresh_warning)
+            elif isinstance(widget, QLineEdit):
+                widget.textChanged.connect(self._refresh_warning)
+        self._refresh_warning()
+
+    def set_context(self, step_duration_seconds: float, child_count: int) -> None:
+        """Inform the warning check about the current step and selection.
+
+        Called by the hosting property editor whenever a different step or
+        fixture node is loaded so the Jinja ``warnings[]`` block in the
+        currently-selected preset re-evaluates against the right step
+        duration and child count.
+        """
+        self._step_duration_seconds = max(0.0, float(step_duration_seconds))
+        self._child_count = max(0, int(child_count))
+        self._refresh_warning()
+
+    def _refresh_warning(self) -> None:
+        preset = self._combo.currentData()
+        # ``step_duration_seconds == 0.0`` means the host hasn't called
+        # ``set_context`` yet (new PresetPanel before a step is loaded, or a
+        # recently-cleared selection). Suppressing warnings here avoids a
+        # false positive on initial render: without this guard every preset
+        # whose ``when`` references ``step_duration_seconds`` -- i.e. the
+        # usual "preset longer than step" check -- would fire the moment the
+        # user opens the preset dropdown.
+        if (
+            preset is None
+            or not preset.warnings
+            or self._step_duration_seconds <= 0.0
+        ):
+            self._warning.setVisible(False)
+            return
+        try:
+            messages = evaluate_warnings(
+                preset, self.hint_values(),
+                self._step_duration_seconds, self._child_count,
+            )
+        except (TypeError, ValueError):
+            self._warning.setVisible(False)
+            return
+        if not messages:
+            self._warning.setVisible(False)
+            return
+        self._warning.setText("\n".join(messages))
+        self._warning.setVisible(True)
 
     def _build_hint_widget(self, hint: PresetHintSpec) -> QWidget:
         if hint.type is PresetHintType.FLOAT:

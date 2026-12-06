@@ -26,5 +26,15 @@
         "brightness_raw": "{{ dimmer_b }}"
       }
     }
+  ],
+  "warnings": [
+    {
+      "when": "seconds > step_duration_seconds",
+      "message": "Full back-and-forth takes {{ seconds }} s but the step is only {{ step_duration_seconds }} s; the pan will not return to angle_a before the next step takes over."
+    },
+    {
+      "when": "angle_a == angle_b",
+      "message": "angle_a and angle_b are identical ({{ angle_a }}); no visible pan motion."
+    }
   ]
 }

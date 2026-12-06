@@ -47,6 +47,23 @@ class PresetKeyFrameEntry:
 
 
 @dataclass(slots=True, frozen=True)
+class PresetWarning:
+    """Operator-facing warning rendered from Jinja templates.
+
+    ``when`` is a Jinja expression that must evaluate to a truthy value for
+    the warning to show. ``message`` is a Jinja template rendered to the
+    user-facing text. Both expressions receive the current
+    ``step_duration_seconds`` and ``child_count`` plus every hint value as
+    named variables -- so a preset can say e.g.
+    ``{"when": "amplitude * phase_offset * (child_count - 1) > step_duration_seconds"}``
+    to flag a stagger span that overruns its step.
+    """
+
+    when: str
+    message: str
+
+
+@dataclass(slots=True, frozen=True)
 class EffectPreset:
     """A loaded effect preset ready for evaluation.
 
@@ -62,3 +79,4 @@ class EffectPreset:
     kf_requests: tuple[PresetKeyFrameEntry, ...]
     source_path: str
     is_builtin: bool
+    warnings: tuple[PresetWarning, ...] = ()

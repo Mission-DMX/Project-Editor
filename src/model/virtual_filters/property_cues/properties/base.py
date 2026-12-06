@@ -71,7 +71,7 @@ class Property(abc.ABC):
     def generate_requests(
         self,
         step_start_40hz: int,
-        step_duration_40hz: int,
+        step_duration_40hz: int | None,
         child_index: int,
         distribution: Distribution,
     ) -> dict[str, list[KeyframeRequest]]:

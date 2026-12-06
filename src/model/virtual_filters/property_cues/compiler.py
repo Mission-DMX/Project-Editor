@@ -185,11 +185,21 @@ def _emit_requests(
     assignment: PropertyAssignment, property_id: str, step_start: int, step_duration: int,
     child_index: int, library: dict[str, EffectPreset] | None,
     fixture_kwargs: dict[str, object],
+    *, is_last_step: bool = False,
 ) -> dict[str, list]:
     if isinstance(assignment, ManualPropertyAssignment):
         prop = _build_property(property_id, assignment, fixture_kwargs)
+        # On the last step of a cue there is no subsequent step to collide
+        # with, so skip the per-child delay clamp: without this, a phase
+        # distribution whose span exceeds the step duration collapses every
+        # child onto the same tick (step_end - 1), and the channel
+        # consolidator then merges them all into a single canonical stream
+        # since their keyframes become byte-identical. The resulting cue
+        # routes every late fixture through one adapter and the stagger the
+        # user asked for is silently dropped.
+        manual_duration = None if is_last_step else step_duration
         return prop.generate_requests(
-            step_start_40hz=step_start, step_duration_40hz=step_duration,
+            step_start_40hz=step_start, step_duration_40hz=manual_duration,
             child_index=child_index, distribution=assignment.distribution,
         )
     if isinstance(assignment, PresetPropertyAssignment):
@@ -266,6 +276,7 @@ def _collect_cue(cue_index: int, cue: PropertyCue, children: list[ResolvedChild]
     # 10 s that only emits at its start silently loses the 10 s hold.
     last_per_channel: dict[str, KeyframeRequest] = {}
     step_start = 0
+    last_si = len(cue.steps) - 1
     for si, step in enumerate(cue.steps):
         # resolve per-(child, pid) precedence BEFORE emitting. The
         # previous code emitted one RequestGroup per (node_path, pid, child)
@@ -313,7 +324,8 @@ def _collect_cue(cue_index: int, cue: PropertyCue, children: list[ResolvedChild]
             specs.update(local_specs)
             try:
                 raw = _emit_requests(assignment, pid, step_start,
-                                     step.duration_40hz, ci, library, fixture_kwargs)
+                                     step.duration_40hz, ci, library, fixture_kwargs,
+                                     is_last_step=(si == last_si))
             except ValueError as exc:
                 raise ValueError(
                     f"Cue {cue_index} step {si} property {pid!r}"

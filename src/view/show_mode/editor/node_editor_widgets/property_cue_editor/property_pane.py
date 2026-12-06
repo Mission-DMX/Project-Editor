@@ -196,7 +196,9 @@ class PropertyPane(QWidget):
         self._editors["gobo"].set_fixtures(fixtures)
         self._editors["color"].set_fixtures(fixtures)
         self._apply_capability_filter(fixtures, common_caps=common_caps)
+        step_duration_seconds, child_count = self._context_for(step_index, paths)
         for prop_id, editor in self._editors.items():
+            editor.set_context(step_duration_seconds, child_count)
             editor.load(self._cue_index, step_index, paths if len(paths) > 1 else primary)
             # Reflect loaded state in the tab label (prefix * if an assignment exists).
             index = self._tab_indices[prop_id]
@@ -204,6 +206,31 @@ class PropertyPane(QWidget):
             label = self._tabs.tabText(index).lstrip("* ")
             self._tabs.setTabText(index, f"* {label}" if has_assignment else label)
         self._tabs.setVisible(True)
+
+    def _context_for(self, step_index: int, paths: list[str]) -> tuple[float, int]:
+        """Return ``(step_duration_seconds, child_count)`` for the overrun warnings.
+
+        Step duration comes from the selected step's ``duration_40hz`` (40
+        ticks = 1 s). Child count is the size of the model's fixture
+        selection for a step-level (empty node_path) edit -- the compiler
+        fans an empty path out to every selected child -- or the number of
+        selected paths for a fixture-level edit (each fixture-scoped path
+        drives one child). Returns ``(0.0, 0)`` when the context is out of
+        range so the warning widgets stay hidden.
+        """
+        if self._cue_index < 0 or self._cue_index >= len(self._model.cues):
+            return 0.0, 0
+        cue = self._model.cues[self._cue_index]
+        if step_index < 0 or step_index >= len(cue.steps):
+            return 0.0, 0
+        duration = cue.steps[step_index].duration_40hz / 40.0
+        is_step_level = all(p == "" for p in paths)
+        if is_step_level:
+            selection = self._model.fixture_selection
+            child_count = len(selection.entries) + len(selection.custom_fixtures)
+        else:
+            child_count = len(paths)
+        return duration, child_count
 
     def active_property_id(self) -> str | None:
         """Return the id of the currently selected property tab, or None when hidden."""

@@ -142,9 +142,67 @@ class DistributionControls(QGroupBox):
         self._description.setWordWrap(True)
         self._description.setStyleSheet("color: gray; font-size: 10px;")
         layout.addRow(self._description)
+        # Operator-facing overrun warning. Hidden by default; populated by
+        # :meth:`_refresh_warning` whenever the context (step duration and
+        # child count) or the distribution inputs change. Red + bold so it
+        # jumps out against the gray description above.
+        self._warning = QLabel()
+        self._warning.setWordWrap(True)
+        self._warning.setStyleSheet("color: #d04040; font-weight: bold;")
+        self._warning.setVisible(False)
+        layout.addRow(self._warning)
+        self._step_duration_seconds: float = 0.0
+        self._child_count: int = 0
         self.setLayout(layout)
         self._method.currentIndexChanged.connect(self._refresh_method_ui)
+        self._method.currentIndexChanged.connect(self._refresh_warning)
+        self._phase_offset.valueChanged.connect(self._refresh_warning)
+        self._amplitude.valueChanged.connect(self._refresh_warning)
         self._refresh_method_ui()
+        self._refresh_warning()
+
+    def set_context(self, step_duration_seconds: float, child_count: int) -> None:
+        """Inform the warning check about the current step and selection.
+
+        Called by the hosting property editor whenever a different step or
+        fixture node is loaded so the warning re-evaluates against the
+        right step duration and child count. ``child_count`` is 1 for a
+        single-fixture selection and the fixture-selection size for a
+        step-level (empty ``node_path``) edit.
+        """
+        self._step_duration_seconds = max(0.0, float(step_duration_seconds))
+        self._child_count = max(0, int(child_count))
+        self._refresh_warning()
+
+    def _refresh_warning(self) -> None:
+        """Flag a per-child delay span that would overrun the step.
+
+        The check uses the authored distribution's own ``delay_for_child``
+        output for the last child index so every method (linear, sine,
+        cosine, sawtooth) is evaluated under its own shape. Hidden when
+        there is no meaningful comparison (constant distribution, single
+        child, zero-duration step).
+        """
+        dist = self.distribution()
+        if (
+            dist.method is DistributionMethod.CONSTANT
+            or self._child_count <= 1
+            or self._step_duration_seconds <= 0.0
+        ):
+            self._warning.setVisible(False)
+            return
+        span = dist.delay_for_child(self._child_count - 1)
+        if span <= self._step_duration_seconds:
+            self._warning.setVisible(False)
+            return
+        self._warning.setText(
+            f"Stagger span {span:.3f}s exceeds step duration "
+            f"{self._step_duration_seconds:.3f}s for {self._child_count} fixtures: "
+            "intermediate steps clamp overflowing delays to the last tick of "
+            "the step (collapsing the stagger); the last step of a cue instead "
+            "extends past its declared end.",
+        )
+        self._warning.setVisible(True)
 
     def _refresh_method_ui(self) -> None:
         """Sync the Phase offset / Amplitude label suffix, tooltips, and description.

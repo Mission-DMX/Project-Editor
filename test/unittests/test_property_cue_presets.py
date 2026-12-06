@@ -13,7 +13,9 @@ from model.virtual_filters.property_cues.presets import (
     PresetHintSpec,
     PresetHintType,
     PresetKeyFrameEntry,
+    PresetWarning,
     evaluate_preset,
+    evaluate_warnings,
     load_preset_library,
 )
 from model.virtual_filters.property_cues.presets.schema import validate
@@ -644,6 +646,135 @@ class PresetChannelTransitionTest(unittest.TestCase):
             default_transition=TransferFunction.EASE_OUT,
         )
         self.assertEqual(TransferFunction.EASE_OUT, requests["brightness"][0].transition)
+
+
+class PresetWarningTest(unittest.TestCase):
+    """Validation, loading and evaluation of the new ``warnings[]`` block."""
+
+    def _preset_with_warnings(
+        self, warnings: tuple[PresetWarning, ...],
+    ) -> EffectPreset:
+        return EffectPreset(
+            name="Sparkle",
+            description="",
+            applies_for="dimmer",
+            hints=(
+                PresetHintSpec(id="speed", type=PresetHintType.FLOAT, default=1.0),
+            ),
+            kf_requests=(
+                PresetKeyFrameEntry(
+                    duration_expr="1.0",
+                    channel_exprs={"brightness": "255"},
+                ),
+            ),
+            source_path="",
+            is_builtin=False,
+            warnings=warnings,
+        )
+
+    def test_schema_accepts_warnings_block(self) -> None:
+        """A preset JSON with a well-formed warnings array validates cleanly."""
+        blob = {
+            "name": "P", "applies_for": "dimmer", "kf_requests": [],
+            "warnings": [
+                {"when": "step_duration_seconds < 1", "message": "Step too short."},
+            ],
+        }
+        self.assertEqual([], validate(blob))
+
+    def test_schema_rejects_warnings_missing_fields(self) -> None:
+        """Warning entries missing ``when`` or ``message`` are called out."""
+        blob = {
+            "name": "P", "applies_for": "dimmer", "kf_requests": [],
+            "warnings": [
+                {"when": "True"},
+                {"message": "Oops"},
+                "not-an-object",
+            ],
+        }
+        errors = validate(blob)
+        self.assertTrue(any("warnings[0] missing required field 'message'" in e for e in errors))
+        self.assertTrue(any("warnings[1] missing required field 'when'" in e for e in errors))
+        self.assertTrue(any("warnings[2] must be an object" in e for e in errors))
+
+    def test_loader_builds_warning_tuple(self) -> None:
+        """The loader populates ``EffectPreset.warnings`` from the JSON blob."""
+        blob = {
+            "name": "Flash", "applies_for": "dimmer", "kf_requests": [],
+            "warnings": [
+                {"when": "speed > 10", "message": "Fast strobe {{ speed }} Hz"},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            builtin_dir = Path(tmp)
+            (builtin_dir / "flash.json").write_text(json.dumps(blob), encoding="utf-8")
+            with tempfile.TemporaryDirectory() as empty_user_dir:
+                library = load_preset_library(
+                    builtin_dir=str(builtin_dir), user_dir=empty_user_dir,
+                )
+        preset = library["Flash"]
+        self.assertEqual(1, len(preset.warnings))
+        self.assertEqual("speed > 10", preset.warnings[0].when)
+
+    def test_evaluate_warnings_renders_when_active(self) -> None:
+        """A truthy ``when`` renders the message template with hint values."""
+        preset = self._preset_with_warnings((
+            PresetWarning(
+                when="step_duration_seconds < speed * child_count",
+                message="Step ({{ step_duration_seconds }}s) shorter than span.",
+            ),
+        ))
+        messages = evaluate_warnings(
+            preset, hint_values={"speed": 2.0},
+            step_duration_seconds=1.0, child_count=4,
+        )
+        self.assertEqual(["Step (1.0s) shorter than span."], messages)
+
+    def test_evaluate_warnings_skips_falsy(self) -> None:
+        """A falsy ``when`` suppresses the warning without rendering the message."""
+        preset = self._preset_with_warnings((
+            PresetWarning(when="False", message="never shown"),
+            PresetWarning(when="0", message="also never shown"),
+            PresetWarning(when="speed > 999", message="above the hint cap"),
+        ))
+        self.assertEqual([], evaluate_warnings(
+            preset, hint_values={}, step_duration_seconds=5.0, child_count=2,
+        ))
+
+    def test_evaluate_warnings_when_is_expression_not_template(self) -> None:
+        """Verify ``when`` is parsed as a Jinja expression, not a template.
+
+        A literal template string like ``"5 > 10"`` renders to the non-empty
+        string ``"5 > 10"`` and would be truthy if treated as text; parsed as
+        an expression it evaluates to ``False``. This is the key semantic the
+        shipped presets rely on when they author bare comparisons.
+        """
+        preset = self._preset_with_warnings((
+            PresetWarning(when="5 > 10", message="never shown"),
+            PresetWarning(when="step_duration_seconds < speed", message="step too short"),
+        ))
+        messages = evaluate_warnings(
+            preset, hint_values={"speed": 10.0},
+            step_duration_seconds=1.0, child_count=2,
+        )
+        self.assertEqual(["step too short"], messages)
+
+    def test_evaluate_warnings_tolerates_broken_expressions(self) -> None:
+        """A malformed Jinja expression is logged and skipped, not raised."""
+        preset = self._preset_with_warnings((
+            PresetWarning(when="nope +)(", message="unused"),
+            PresetWarning(when="True", message="valid"),
+        ))
+        self.assertEqual(["valid"], evaluate_warnings(
+            preset, hint_values={}, step_duration_seconds=5.0, child_count=2,
+        ))
+
+    def test_evaluate_warnings_no_warnings_returns_empty(self) -> None:
+        """A preset without a ``warnings`` block returns an empty list cheaply."""
+        preset = self._preset_with_warnings(())
+        self.assertEqual([], evaluate_warnings(
+            preset, hint_values={}, step_duration_seconds=5.0, child_count=2,
+        ))
 
 
 if __name__ == "__main__":

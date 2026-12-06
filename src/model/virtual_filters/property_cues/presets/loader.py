@@ -13,6 +13,7 @@ from model.virtual_filters.property_cues.presets.model import (
     PresetHintSpec,
     PresetHintType,
     PresetKeyFrameEntry,
+    PresetWarning,
 )
 from model.virtual_filters.property_cues.presets.schema import validate
 from utility import resource_path
@@ -127,6 +128,10 @@ def _build_preset(blob: dict, *, source_path: str, is_builtin: bool) -> EffectPr
     hints = tuple(_build_hint(hint) for hint in hints_blob)
     entries_blob = blob.get("kf_requests") or []
     entries = tuple(_build_entry(entry) for entry in entries_blob)
+    warnings_blob = blob.get("warnings") or []
+    warnings = tuple(
+        PresetWarning(when=str(w["when"]), message=str(w["message"])) for w in warnings_blob
+    )
     return EffectPreset(
         name=str(blob["name"]),
         description=str(blob.get("description", "")),
@@ -135,6 +140,7 @@ def _build_preset(blob: dict, *, source_path: str, is_builtin: bool) -> EffectPr
         kf_requests=entries,
         source_path=source_path,
         is_builtin=is_builtin,
+        warnings=warnings,
     )
 
 
