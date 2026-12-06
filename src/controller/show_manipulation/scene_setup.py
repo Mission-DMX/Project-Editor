@@ -143,7 +143,7 @@ def build_property_cue_scene(
         pcf.property_model.cues.append(
             PropertyCue(
                 name=name,
-                steps=[_seed_step(fixtures, enabled_capabilities)],
+                steps=[_seed_step(enabled_capabilities)],
             ),
         )
     pcf._rebuild_io()
@@ -226,29 +226,31 @@ def _universe_vfilter_id(fixture: UsedFixture) -> str:
     return sanitize_channel_name(raw).rstrip("_")
 
 
-def _seed_step(
-    fixtures: Sequence[UsedFixture],
-    enabled_capabilities: set[EnabledCapability],
-) -> PropertyStep:
+def _seed_step(enabled_capabilities: set[EnabledCapability]) -> PropertyStep:
     """Create a minimal step that forces the compiler to materialise channels.
 
     An empty property-cue list yields a native cue filter with no keyframes;
     the compiler then pulls every channel off as a standalone constant, which
     fish rejects as "unable to parse the cuelist" because the native filter
-    ends up with empty ``mapping`` and ``cuelist`` entries. Seeding one step
-    per cue with trivial manual assignments (uses each property's own default
-    values) keeps every enabled (fixture, capability) pair on the cue filter.
+    ends up with empty ``mapping`` and ``cuelist`` entries. Seeding one trivial
+    manual assignment per enabled capability keeps every (fixture, capability)
+    pair on the cue filter -- the compiler fans a step-level (empty node_path)
+    assignment out to every selected child in :func:`_resolve_path_children`.
+
+    The seed lives under the empty ``node_path`` on purpose. The property-cue
+    editor's step-level authoring targets the same empty path, so the user's
+    values overwrite the seed's entries via plain dict assignment on
+    ``step.assignments[""].by_property[pid]``. Placing the seed under
+    per-fixture ``fixture:<uuid>`` paths would instead make it beat the user's
+    step-level edits through the compiler's depth-based specificity rule.
     """
-    assignments: dict[str, PropertyAssignments] = {}
-    for fixture in fixtures:
-        by_property = {
-            cap.value: ManualPropertyAssignment(values={})
-            for cap in enabled_capabilities
-        }
-        if not by_property:
-            continue
-        node_path = f"fixture:{fixture.uuid}"
-        assignments[node_path] = PropertyAssignments(by_property=by_property)
+    by_property = {
+        cap.value: ManualPropertyAssignment(values={})
+        for cap in enabled_capabilities
+    }
+    assignments: dict[str, PropertyAssignments] = (
+        {"": PropertyAssignments(by_property=by_property)} if by_property else {}
+    )
     return PropertyStep(name="_init", duration_40hz=40, assignments=assignments)
 
 
