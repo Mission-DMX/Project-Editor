@@ -109,6 +109,7 @@ class AudioExtractEventLoggingFishTest(unittest.TestCase):
     """End-to-end IPC guard for the audio-extract debug-flag propagation."""
 
     def test_debug_toggle_delivers_events_to_gui(self) -> None:
+        """Verify debug-flag toggles propagate through fish IPC and reach the GUI broadcaster."""
         basicConfig(level=logging.DEBUG)
         socket_path = os.path.join(
             tempfile.gettempdir(), f"fish-audioextract-{uuid.uuid4().hex}.sock",

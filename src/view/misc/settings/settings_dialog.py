@@ -4,10 +4,13 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QHBoxLayout,
     QLineEdit,
+    QPushButton,
     QSpinBox,
     QTabWidget,
     QTextEdit,
@@ -15,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from controller.file.user_defaults import get_user_default, set_user_default
 from view.show_mode.player.external_ui_windows import update_window_count
 
 if TYPE_CHECKING:
@@ -78,6 +82,26 @@ class SettingsDialog(QDialog):
         self._show_ui_window_count_tb.setMinimum(0)
         self._show_ui_window_count_tb.setMaximum(1024)
         editor_layout.addRow("Additional UI Window Count", self._show_ui_window_count_tb)
+
+        self._column_count_cbox = QComboBox(self._editor_tab)
+        self._column_count_cbox.addItems(["0", "8", "16"])
+        column_count_tooltip = (
+            "Must match the physically connected fish hardware "
+            "(X-Touch alone = 8, X-Touch + extender = 16, headless setups = 0). "
+            "'Set as default' remembers this value for new show files."
+        )
+        self._column_count_cbox.setToolTip(column_count_tooltip)
+        self._column_count_set_default_btn = QPushButton("Set as default", self._editor_tab)
+        self._column_count_set_default_btn.setToolTip(column_count_tooltip)
+        self._column_count_set_default_btn.clicked.connect(self._set_column_count_as_default)
+        self._column_count_cbox.currentIndexChanged.connect(self._reset_column_count_default_btn)
+        column_count_row = QWidget(self._editor_tab)
+        column_count_row_layout = QHBoxLayout()
+        column_count_row_layout.setContentsMargins(0, 0, 0, 0)
+        column_count_row_layout.addWidget(self._column_count_cbox)
+        column_count_row_layout.addWidget(self._column_count_set_default_btn)
+        column_count_row.setLayout(column_count_row_layout)
+        editor_layout.addRow("General purpose fader columns per bank", column_count_row)
         self._editor_tab.setLayout(editor_layout)
         self._category_tab_bar.addTab(self._editor_tab, "Editor")
 
@@ -116,6 +140,11 @@ class SettingsDialog(QDialog):
             self._show_ui_window_count_tb.setValue(int(new_show.ui_hints.get("show_ui_window_count", "0")))
         except ValueError:
             self._show_ui_window_count_tb.setValue(0)
+        column_count_default = get_user_default("hardware", "general_purpose_fader_column_count", "8")
+        column_count_raw = new_show.ui_hints.get("general_purpose_fader_column_count", column_count_default)
+        if column_count_raw not in ("0", "8", "16"):
+            column_count_raw = "8"
+        self._column_count_cbox.setCurrentIndex(self._column_count_cbox.findText(column_count_raw))
 
     def apply(self) -> None:
         """Apply the current dialed in settings."""
@@ -126,6 +155,7 @@ class SettingsDialog(QDialog):
             "false" if self._brightness_mixin_enbled_cb.isChecked() else "true"
         )
         self._show.ui_hints["show_ui_window_count"] = str(self._show_ui_window_count_tb.value())
+        self._show.ui_hints["general_purpose_fader_column_count"] = self._column_count_cbox.currentText()
         stage_filename = str(self._stage_filename_tb.text()).strip()
         if stage_filename and not stage_filename.endswith((".yaml", ".yml")):
             stage_filename += ".yaml"
@@ -138,3 +168,16 @@ class SettingsDialog(QDialog):
 
     def _cancle_button_pressed(self) -> None:
         self.reject()
+
+    def _set_column_count_as_default(self) -> None:
+        set_user_default(
+            "hardware",
+            "general_purpose_fader_column_count",
+            self._column_count_cbox.currentText(),
+        )
+        self._column_count_set_default_btn.setText("Saved as default")
+        self._column_count_set_default_btn.setEnabled(False)
+
+    def _reset_column_count_default_btn(self) -> None:
+        self._column_count_set_default_btn.setText("Set as default")
+        self._column_count_set_default_btn.setEnabled(True)

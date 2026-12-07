@@ -259,7 +259,14 @@ class PreviewEditWidget(NodeEditorFilterConfigWidget, ABC):
             return
         c = ColorDeskColumn() if channel_type == DataType.DT_COLOR else RawDeskColumn()
         c.display_name = channel_name
-        self._bankset.add_column_to_next_bank(c)
+        max_columns = (
+            self._filter_instance.scene.board_configuration.general_purpose_fader_column_count
+            if self._filter_instance is not None
+            else 8
+        )
+        if max_columns <= 0:
+            return
+        self._bankset.add_column_to_next_bank(c, max_columns_per_bank=max_columns)
         self.bs_to_channel_mapping[channel_name] = c
         if not is_part_of_mass_update:
             self._bankset.update()

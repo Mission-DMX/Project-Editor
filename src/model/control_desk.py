@@ -536,11 +536,17 @@ class BankSet:
             col.bank_set = self
         self.update()
 
-    def add_column_to_next_bank(self, f: DeskColumn) -> None:
-        """Add the provided column f to the last not full bank set."""
+    def add_column_to_next_bank(self, f: DeskColumn, max_columns_per_bank: int = 8) -> None:
+        """Add the provided column f to the last not full bank set.
+
+        ``max_columns_per_bank`` reflects the fish-connected hardware width
+        (typically 0, 8 or 16). When 0 the column is not added.
+        """
+        if max_columns_per_bank <= 0:
+            return
         if len(self.banks) == 0:
             self.add_bank(FaderBank())
-        if len(self.banks[-1].columns) >= 8:  # TODO query actual bank width
+        if len(self.banks[-1].columns) >= max_columns_per_bank:
             self.add_bank(FaderBank())
         self.banks[-1].add_column(f)
         f.bank_set = self

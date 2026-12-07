@@ -185,8 +185,12 @@ class XTouchBridge(QObject):
         columns = build_columns_for_property(
             property_id, step, node_paths, fixtures, self._on_column_changed,
         )
-        for col in columns:
-            self._bankset.add_column_to_next_bank(col)
+        scene = getattr(self._editor._property_filter, "scene", None) if self._editor._property_filter else None
+        board_config = getattr(scene, "board_configuration", None) if scene is not None else None
+        max_columns = board_config.general_purpose_fader_column_count if board_config is not None else 8
+        if max_columns > 0:
+            for col in columns:
+                self._bankset.add_column_to_next_bank(col, max_columns_per_bank=max_columns)
         self._bankset.update_required = True
         self._bankset.update()
 

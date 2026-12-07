@@ -166,7 +166,7 @@ class ShowEditorWidget(QSplitter):
             return None
 
         self._opened_banksets.add(bankset)
-        tab = BankSetTabWidget(self._open_page_tab_widget, bankset)
+        tab = BankSetTabWidget(self._open_page_tab_widget, bankset, self._board_configuration)
         self._open_page_tab_widget.insertTab(
             self._open_page_tab_widget.tabBar().count() - 1,
             tab,
