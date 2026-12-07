@@ -206,8 +206,10 @@ def _build_optimizer_with_filters(
 
 
 class FloatRoundtripEliminationTest(unittest.TestCase):
-    """Verify the ``FLOAT_TO_NBIT_RANGE`` → ``NBIT_TO_FLOAT`` → ``FLOAT_TO_FLOAT_RANGE``
-    triplet collapses while non-matching chains are preserved untouched."""
+    """Verify the ``FLOAT_TO_NBIT_RANGE`` → ``NBIT_TO_FLOAT`` → ``FLOAT_TO_FLOAT_RANGE`` triplet collapses.
+
+    Non-matching chains must be preserved untouched.
+    """
 
     def _triplet(self, bits: int) -> tuple[MagicMock, MagicMock, MagicMock]:
         """Return (A, B, C) for an 8- or 16-bit roundtrip wired to ``cue:brightness``."""
@@ -384,9 +386,11 @@ class FloatRoundtripEliminationTest(unittest.TestCase):
 
 
 class FloatRoundtripSerializationIntegrationTest(unittest.TestCase):
-    """End-to-end: ``create_channel_mappings_for_filter_set_for_fish`` must emit
-    the downstream filter with a channellink that already bypasses the collapsed
-    triplet."""
+    """End-to-end check for ``create_channel_mappings_for_filter_set_for_fish``.
+
+    The downstream filter must be emitted with a channellink that already
+    bypasses the collapsed triplet.
+    """
 
     def test_downstream_channellink_points_directly_at_float_source(self) -> None:
         """After serialization, the consumer's ``<channellink>`` reads from the cue, not C."""
@@ -444,14 +448,19 @@ class FloatRoundtripSerializationIntegrationTest(unittest.TestCase):
 
 
 class FloatRoundtripVirtualFilterExpansionTest(unittest.TestCase):
-    """Exercise the pass against the *real* virtual-filter expansion so a
-    regression in ``EightBitToFloatRange.instantiate_filters`` or in the
-    inverse-type map would surface here, not only in synthetic mocks."""
+    """Exercise the pass against the *real* virtual-filter expansion.
+
+    A regression in ``EightBitToFloatRange.instantiate_filters`` or in the
+    inverse-type map would surface here, not only in synthetic mocks.
+    """
 
     def test_collapses_real_8bit_to_float_range_expansion(self) -> None:
-        """The ``FLOAT_TO_8BIT_RANGE`` → ``EightBitToFloatRange`` chain -- the
-        exact shape the dimmer brightness mixin emits around a float input --
-        must reduce to a single channellink pointing at the float source."""
+        """Collapse the ``FLOAT_TO_8BIT_RANGE`` → ``EightBitToFloatRange`` chain.
+
+        This is the exact shape the dimmer brightness mixin emits around a
+        float input; it must reduce to a single channellink pointing at the
+        float source.
+        """
         from controller.file.serializing.filter_serialization import (
             _create_filter_element_for_fish,
             create_channel_mappings_for_filter_set_for_fish,

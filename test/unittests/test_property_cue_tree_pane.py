@@ -661,6 +661,7 @@ class DistributionWarningTest(unittest.TestCase):
     """Verify the Distribution widget surfaces step-overrun warnings."""
 
     def setUp(self) -> None:
+        """Skip the suite when PySide6 is unavailable."""
         if not _HAS_PYSIDE:
             self.skipTest("PySide6 is not available")
 
@@ -731,6 +732,7 @@ class PropertyEditorLayoutTest(unittest.TestCase):
     """Apply + Remove buttons live at the top of the editor tab."""
 
     def setUp(self) -> None:
+        """Skip the suite when PySide6 is unavailable."""
         if not _HAS_PYSIDE:
             self.skipTest("PySide6 is not available")
 

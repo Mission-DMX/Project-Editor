@@ -403,7 +403,9 @@ class FixtureToFilterTest(unittest.TestCase):
             )
 
     def test_intensity_subrange_on_shutter_channel_does_not_spawn_extra_dimmer(self) -> None:
-        """Regression guard: a channel whose capability list mixes ``ShutterStrobe`` with an
+        """Regression guard against misclassifying shutter channels as dimmers.
+
+        A channel whose capability list mixes ``ShutterStrobe`` with an
         ``Intensity`` sub-range must not be classified as a dimmer.
 
         :meth:`model.patching.fixture_channel.FixtureChannel._get_channel_type_from_template_or_string`
