@@ -167,6 +167,13 @@ class MainWindow(QtWidgets.QMainWindow):
         """NetworkManager."""
         return self._fish_connector
 
+    def apply_startup_tab(self) -> None:
+        """Switch to the user-configured startup tab. Console Mode is the default initial index."""
+        from controller.file.user_defaults import get_user_default
+
+        if get_user_default("general", "startup_tab", "console") == "editor":
+            self._broadcaster.view_to_file_editor.emit()
+
     def _to_widget(self, index: int) -> None:
         if self._widgets.currentIndex() == index:
             if self._widgets.currentIndex() == 3:
