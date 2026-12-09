@@ -118,6 +118,8 @@ class Broadcaster(QtCore.QObject, metaclass=QObjectSingletonMeta):
     desk_alt_released: QtCore.Signal = QtCore.Signal()
     desk_touch_pressed: QtCore.Signal = QtCore.Signal()
     desk_arrow_pressed: QtCore.Signal = QtCore.Signal(str)
+    desk_cancel_pressed: QtCore.Signal = QtCore.Signal()
+    desk_shift_pressed: QtCore.Signal = QtCore.Signal()
 
     handle_joystick_event: QtCore.Signal = QtCore.Signal(object, float, bool)
     joystick_selected_event: QtCore.Signal = QtCore.Signal(object)

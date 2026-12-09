@@ -93,6 +93,8 @@ _PROPCUE_INACTIVE_BUTTONS = (
     proto.Console_pb2.ButtonCode.BTN_LEFT_LEFT,
     proto.Console_pb2.ButtonCode.BTN_RIGHT_RIGHT,
     proto.Console_pb2.ButtonCode.BTN_ENTER_ENTER,
+    proto.Console_pb2.ButtonCode.BTN_CANCEL_CANCEL,
+    proto.Console_pb2.ButtonCode.BTN_SHIFT,
 )
 PROPCUE_BUTTON_INACTIVE_MSGS: tuple[proto.Console_pb2.button_state_change, ...] = tuple(
     proto.Console_pb2.button_state_change(

@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import copy
 from logging import getLogger
 from typing import TYPE_CHECKING, override
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDialog,
+    QInputDialog,
     QLabel,
+    QMenu,
     QPushButton,
     QSplitter,
     QTableWidget,
@@ -19,7 +24,10 @@ from PySide6.QtWidgets import (
 
 from model.virtual_filters.property_cues.model.model import EndAction
 from model.virtual_filters.property_cues.model.property_cue import PropertyCue
-from model.virtual_filters.property_cues.model.property_step import PropertyStep
+from model.virtual_filters.property_cues.model.property_step import (
+    PropertyAssignments,
+    PropertyStep,
+)
 from model.virtual_filters.property_cues.vfilter import PropertyBasedCueFilter
 from view.show_mode.editor.node_editor_widgets.cue_editor.preview_edit_widget import (
     ExternalChannelDefinition,
@@ -67,6 +75,28 @@ class PropertyCueEditor(PreviewEditWidget):
         self._preview_button: QPushButton | None = None
         self._add_cue_button: QPushButton | None = None
         self._add_step_button: QPushButton | None = None
+        self._cancel_button: QPushButton | None = None
+        self._save_new_cue_button: QPushButton | None = None
+        # Two-step Cancel tracker: a tuple of
+        # ``(cue_row, step_idx, tuple(node_paths), active_prop_id)``. A press
+        # is treated as "second press" only if the current context matches
+        # the previous press's context -- any selection / tab change clears
+        # this via ``_reset_cancel_context`` so the next Cancel starts fresh.
+        self._cancel_press_context: tuple | None = None
+        # Held references so the cue context menu + non-blocking rename dialog
+        # outlive the function that creates them (Qt deletes transient widgets
+        # otherwise).
+        self._cue_menu: QMenu | None = None
+        self._msgbox: QDialog | None = None
+        # Tracks which cue row the non-blocking rename dialog is editing so
+        # the ``finished`` handler can write back without re-reading from the
+        # table at a potentially moved selection.
+        self._rename_target_row: int | None = None
+        # Tracks whether the editor's CANCEL/SHIFT slots are currently wired
+        # to the broadcaster so we only disconnect when we know we connected.
+        # PySide6 emits a noisy ``RuntimeWarning`` if you disconnect a slot
+        # that was never connected, which this guard suppresses.
+        self._cancel_shift_connected = False
         self._splitter: QSplitter | None = None
         self._step_tree_placeholder: QLabel | None = None
         self._property_pane_placeholder: QLabel | None = None
@@ -169,10 +199,12 @@ class PropertyCueEditor(PreviewEditWidget):
         self, _step_index: int, _node_paths: list[str],
     ) -> None:
         """When the user picks a step/fixture(s) in the tree, jump the preview to that step's start."""
+        self._reset_cancel_context()
         if self._preview_active:
             self._preview_push_current_selection()
 
     def _apply_cue_selection_state(self) -> None:
+        self._reset_cancel_context()
         cue = self._selected_cue()
         has_cue = cue is not None
         if self._end_action_combo is not None:
@@ -395,6 +427,8 @@ class PropertyCueEditor(PreviewEditWidget):
             getattr(self, "_delete_step_button", None),
             getattr(self, "_move_step_up_button", None),
             getattr(self, "_move_step_down_button", None),
+            getattr(self, "_cancel_button", None),
+            getattr(self, "_save_new_cue_button", None),
         ):
             if btn is not None:
                 btn.setEnabled(has_cue)
@@ -406,6 +440,201 @@ class PropertyCueEditor(PreviewEditWidget):
             steps = cues[row].steps
             if self._delete_step_button is not None:
                 self._delete_step_button.setEnabled(len(steps) > 1)
+
+    def _reset_cancel_context(self) -> None:
+        """Forget the previous Cancel press so the next Cancel behaves as "first"."""
+        self._cancel_press_context = None
+
+    def _on_cancel_clicked(self) -> None:
+        """Two-step Cancel.
+
+        The first press on a given ``(cue, step, node_paths, property_tab)``
+        context drops only the active property tab's assignment from the
+        selection. A second press on the *same* context nukes every property
+        assignment on the primary selection. Changing selection or active
+        tab calls :meth:`_reset_cancel_context`, so the sequence is only
+        observable with two consecutive presses in the same place.
+        """
+        cue = self._selected_cue()
+        if cue is None or self._step_tree is None or self._property_pane is None:
+            return
+        step_idx = self._step_tree.current_step_index()
+        if not (0 <= step_idx < len(cue.steps)):
+            return
+        step = cue.steps[step_idx]
+        _, node_paths = self._property_pane.current_selection()
+        if not node_paths:
+            node_paths = [""]
+        prop_id = self._property_pane.active_property_id()
+        cue_row = self._cue_table.currentRow() if self._cue_table is not None else -1
+        ctx = (cue_row, step_idx, tuple(node_paths), prop_id)
+        first_press = self._cancel_press_context != ctx
+        self._cancel_press_context = ctx
+        touched = False
+        if first_press:
+            if prop_id is None:
+                return
+            for np in node_paths:
+                bucket = step.assignments.get(np)
+                if bucket is None:
+                    continue
+                if bucket.by_property.pop(prop_id, None) is not None:
+                    touched = True
+                if not bucket.by_property:
+                    step.assignments.pop(np, None)
+        else:
+            for np in node_paths:
+                if step.assignments.pop(np, None) is not None:
+                    touched = True
+            # Third consecutive press should behave like a fresh first press.
+            self._cancel_press_context = None
+        if not touched:
+            return
+        self._invalidate_cache()
+        # Deliberately do NOT call ``_refresh_cue_table`` here: the cue table
+        # only shows cue name + step count, neither of which changes when an
+        # assignment is dropped, and the refresh would wipe the row selection
+        # (clearing it to -1) which in turn would make a follow-up Cancel
+        # press see ``_selected_cue() is None`` and no-op -- breaking the
+        # two-step sequence this method is built around.
+        if self._step_tree is not None:
+            self._step_tree.refresh()
+        if self._property_pane is not None:
+            # Re-load the active editor so the on-screen widgets reset to the
+            # now-empty assignment state instead of showing stale values.
+            self._property_pane.show_editor(step_idx, list(node_paths))
+
+    def _on_save_as_new_cue_clicked(self) -> None:
+        """Clone the current selection into a brand-new cue at the end of the list.
+
+        Step-level selections duplicate the whole step verbatim. Fixture or
+        group selections are "promoted": their per-node buckets are merged
+        into the new step's root ``""`` bucket so the new cue applies the
+        picked settings to every selected child of its (empty) selection.
+        Later paths in the selection order win when two paths assign the
+        same property id.
+        """
+        if self._property_filter is None or self._cue_table is None:
+            return
+        cue = self._selected_cue()
+        if cue is None or self._step_tree is None or self._property_pane is None:
+            return
+        step_idx = self._step_tree.current_step_index()
+        if not (0 <= step_idx < len(cue.steps)):
+            return
+        src_step = cue.steps[step_idx]
+        _, node_paths = self._property_pane.current_selection()
+        is_step_level = not node_paths or all(np == "" for np in node_paths)
+        if is_step_level:
+            new_step = copy.deepcopy(src_step)
+        else:
+            merged = PropertyAssignments(by_property={})
+            for np in node_paths:
+                bucket = src_step.assignments.get(np)
+                if bucket is None:
+                    continue
+                for pid, assignment in bucket.by_property.items():
+                    merged.by_property[pid] = copy.deepcopy(assignment)
+            new_step = PropertyStep(
+                name=src_step.name,
+                duration_40hz=src_step.duration_40hz,
+                fade_in_40hz=src_step.fade_in_40hz,
+                assignments={"": merged},
+            )
+        new_step.name = f"{new_step.name} (new)" if new_step.name else "Step 1 (new)"
+        new_cue = PropertyCue(
+            name=f"{cue.name} (new)",
+            steps=[new_step],
+            end_action=cue.end_action,
+            restart_on_play=cue.restart_on_play,
+        )
+        model = self._property_filter.property_model
+        model.cues.append(new_cue)
+        self._invalidate_cache()
+        self._refresh_cue_table()
+        self._refresh_default_cue_combo()
+        self._cue_table.selectRow(len(model.cues) - 1)
+
+    def _on_cue_context_menu(self, pos: QPoint) -> None:
+        """Pop up the cue-row context menu (Rename / Duplicate / Move / Delete)."""
+        if self._cue_table is None or self._property_filter is None:
+            return
+        row = self._cue_table.currentRow()
+        cues = self._property_filter.property_model.cues
+        has_cue = 0 <= row < len(cues)
+        self._cue_menu = QMenu(self._cue_table)
+        self._cue_menu.addAction("Rename Cue", self._rename_selected_cue).setEnabled(has_cue)
+        self._cue_menu.addAction(
+            QIcon.fromTheme("edit-paste"), "Duplicate", self._duplicate_cue,
+        ).setEnabled(has_cue)
+        a_up = self._cue_menu.addAction(
+            QIcon.fromTheme("go-up"), "Move Up", lambda: self._move_cue(-1),
+        )
+        a_down = self._cue_menu.addAction(
+            QIcon.fromTheme("go-down"), "Move Down", lambda: self._move_cue(1),
+        )
+        a_up.setEnabled(has_cue and row > 0)
+        a_down.setEnabled(has_cue and row < len(cues) - 1)
+        self._cue_menu.addAction(
+            QIcon.fromTheme("edit-delete"), "Delete", self._delete_cue,
+        ).setEnabled(has_cue)
+        self._cue_menu.popup(self._cue_table.mapToGlobal(pos))
+
+    def _duplicate_cue(self) -> None:
+        """Append a deep-copied clone of the selected cue."""
+        if self._property_filter is None or self._cue_table is None:
+            return
+        row = self._cue_table.currentRow()
+        cues = self._property_filter.property_model.cues
+        if not (0 <= row < len(cues)):
+            return
+        clone = copy.deepcopy(cues[row])
+        clone.name = f"{cues[row].name} (copy)"
+        cues.append(clone)
+        self._invalidate_cache()
+        self._refresh_cue_table()
+        self._refresh_default_cue_combo()
+        self._cue_table.selectRow(len(cues) - 1)
+
+    def _rename_selected_cue(self) -> None:
+        """Open a non-blocking rename dialog for the current cue."""
+        if self._cue_table is None or self._property_filter is None:
+            return
+        row = self._cue_table.currentRow()
+        cues = self._property_filter.property_model.cues
+        if not (0 <= row < len(cues)):
+            return
+        dlg = QInputDialog(self._cue_table)
+        dlg.setWindowTitle("Rename Cue")
+        dlg.setLabelText(f"New name for Cue #{row + 1}")
+        dlg.setTextValue(cues[row].name)
+        dlg.setModal(True)
+        self._msgbox = dlg
+        self._rename_target_row = row
+        dlg.finished.connect(self._on_rename_dialog_finished)
+        dlg.show()
+
+    def _on_rename_dialog_finished(self, code: int) -> None:
+        dlg, self._msgbox = self._msgbox, None
+        row, self._rename_target_row = self._rename_target_row, None
+        if dlg is None:
+            return
+        try:
+            if (
+                code == QDialog.DialogCode.Accepted
+                and row is not None
+                and self._property_filter is not None
+            ):
+                cues = self._property_filter.property_model.cues
+                if 0 <= row < len(cues):
+                    new_name = dlg.textValue()
+                    if new_name and cues[row].name != new_name:
+                        cues[row].name = new_name
+                        self._invalidate_cache()
+                        self._refresh_cue_table()
+                        self._refresh_default_cue_combo()
+        finally:
+            dlg.deleteLater()
 
     def _refresh_default_cue_combo(self) -> None:
         refresh_default_cue_combo(self)
@@ -636,6 +865,37 @@ class PropertyCueEditor(PreviewEditWidget):
             except (TypeError, RuntimeError):
                 pass
 
+    def _connect_cancel_shift_broadcaster(self) -> None:
+        """Wire the XTouch CANCEL / SHIFT handlers for the lifetime of preview.
+
+        Kept separate from ``_connect_xtouch_broadcaster`` because these two
+        signals are not media-transport signals: SHIFT drives save-as-new-cue
+        and CANCEL drives the two-step assignment clearing, both of which are
+        editor actions rather than hardware playback.
+        """
+        if self._cancel_shift_connected:
+            return
+        from model.broadcaster import Broadcaster
+        bc = Broadcaster()
+        bc.desk_cancel_pressed.connect(self._on_cancel_clicked)
+        bc.desk_shift_pressed.connect(self._on_save_as_new_cue_clicked)
+        self._cancel_shift_connected = True
+
+    def _disconnect_cancel_shift_broadcaster(self) -> None:
+        if not self._cancel_shift_connected:
+            return
+        from model.broadcaster import Broadcaster
+        bc = Broadcaster()
+        for sig, slot in (
+            (bc.desk_cancel_pressed, self._on_cancel_clicked),
+            (bc.desk_shift_pressed, self._on_save_as_new_cue_clicked),
+        ):
+            try:
+                sig.disconnect(slot)
+            except (TypeError, RuntimeError):
+                pass
+        self._cancel_shift_connected = False
+
     @override
     def _update_terminals(self, filter_node: FilterNode) -> None:
         """No-op override: the property-cue vfilter owns its own output signature.
@@ -662,6 +922,11 @@ class PropertyCueEditor(PreviewEditWidget):
         # abrupt tear-down -- call stop again so LEDs are definitely off.
         if self._xtouch_bridge is not None:
             self._xtouch_bridge.stop()
+        # Safety net: a second disconnect is a no-op (``_disconnect_cancel``
+        # already swallows missing-connection errors) but guarantees the
+        # broadcaster slots don't survive the editor's lifetime if preview
+        # had already been stopped manually.
+        self._disconnect_cancel_shift_broadcaster()
         # ``NodeEditorFilterConfigWidget.parent_closed`` (reached via super)
         # calls ``filter_node.update_node_after_settings_changed()``, which in
         # turn triggers :meth:`PropertyBasedCueFilter._rebuild_io` -- that's
@@ -692,6 +957,7 @@ class PropertyCueEditor(PreviewEditWidget):
         self._transmit_scene_to_fish()
         self._preview_active = True
         self._preview_button.setText("Stop preview")
+        self._preview_button.setIcon(QIcon.fromTheme("media-playback-stop"))
         self._update_play_pause_button(preview_active=True, playing=False)
         # Anchor the preview playhead to whatever the user currently has
         # selected in the cue/step panes, then light the XTouch media
@@ -701,6 +967,7 @@ class PropertyCueEditor(PreviewEditWidget):
         self._set_media_button_leds(preview_active=True, playing=False)
         if self._xtouch_bridge is not None:
             self._xtouch_bridge.start()
+        self._connect_cancel_shift_broadcaster()
 
     def _stop_preview(self) -> None:
         if self._preview_controller is None:
@@ -718,7 +985,9 @@ class PropertyCueEditor(PreviewEditWidget):
             self._disconnect_xtouch_broadcaster()
         if self._preview_button is not None:
             self._preview_button.setText("Start preview")
+            self._preview_button.setIcon(QIcon.fromTheme("media-playback-start"))
         self._update_play_pause_button(preview_active=False, playing=False)
+        self._disconnect_cancel_shift_broadcaster()
         if was_active:
             # The vfilter is back to non-preview mode; re-transmit so fish
             # drops the ``PREVIEW_CONST`` filters and picks the real native
@@ -744,12 +1013,15 @@ class PropertyCueEditor(PreviewEditWidget):
         self._set_media_button_leds(preview_active=True, playing=False)
 
     def _update_play_pause_button(self, preview_active: bool, playing: bool) -> None:
-        """Keep the on-screen Play / Pause button's enabled state and label in sync."""
+        """Keep the on-screen Play / Pause button's enabled state, label and icon in sync."""
         btn = getattr(self, "_play_pause_button", None)
         rewind = getattr(self, "_preview_stop_button", None)
         if btn is not None:
             btn.setEnabled(preview_active)
             btn.setText("Pause" if playing else "Play")
+            btn.setIcon(
+                QIcon.fromTheme("media-playback-pause" if playing else "media-playback-start"),
+            )
         if rewind is not None:
             rewind.setEnabled(preview_active)
 

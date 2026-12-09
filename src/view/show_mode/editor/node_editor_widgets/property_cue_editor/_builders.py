@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
@@ -53,6 +54,8 @@ def build_root_ui(editor: PropertyCueEditor) -> None:
     # The Name column is editable in place -- double-click to rename.
     # ``_on_cue_table_item_changed`` writes the new text back into the model.
     editor._cue_table.itemChanged.connect(editor._on_cue_table_item_changed)
+    editor._cue_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+    editor._cue_table.customContextMenuRequested.connect(editor._on_cue_context_menu)
     layout.addWidget(editor._cue_table)
 
     cue_button_row = QHBoxLayout()
@@ -97,21 +100,37 @@ def build_root_ui(editor: PropertyCueEditor) -> None:
     editor._configure_button = QPushButton("Configure fixtures...")
     editor._configure_button.clicked.connect(editor._launch_wizard)
     button_row.addWidget(editor._configure_button)
-    editor._preview_button = QPushButton("Start preview")
+    editor._preview_button = QPushButton(QIcon.fromTheme("media-playback-start"), "Start preview")
     editor._preview_button.clicked.connect(editor._toggle_preview)
     editor._preview_button.setEnabled(editor._preview_controller is not None)
     button_row.addWidget(editor._preview_button)
     # On-screen play/pause mirrors the XTouch PLAY button so users without
     # the physical hardware can still drive playback. Disabled until preview
     # is active.
-    editor._play_pause_button = QPushButton("Play")
+    editor._play_pause_button = QPushButton(QIcon.fromTheme("media-playback-start"), "Play")
     editor._play_pause_button.clicked.connect(editor._on_play_pause_clicked)
     editor._play_pause_button.setEnabled(False)
     button_row.addWidget(editor._play_pause_button)
-    editor._preview_stop_button = QPushButton("Rewind")
+    editor._preview_stop_button = QPushButton(QIcon.fromTheme("media-skip-backward"), "Rewind")
     editor._preview_stop_button.clicked.connect(editor._on_preview_rewind_clicked)
     editor._preview_stop_button.setEnabled(False)
     button_row.addWidget(editor._preview_stop_button)
+    editor._cancel_button = QPushButton(QIcon.fromTheme("edit-undo"), "Cancel")
+    editor._cancel_button.setToolTip(
+        "First press clears the current property tab's assignment on the selection; "
+        "pressing again clears every assignment on the selected fixture or step.",
+    )
+    editor._cancel_button.clicked.connect(editor._on_cancel_clicked)
+    editor._cancel_button.setEnabled(False)
+    button_row.addWidget(editor._cancel_button)
+    editor._save_new_cue_button = QPushButton(QIcon.fromTheme("document-save-as"), "Save as new cue")
+    editor._save_new_cue_button.setToolTip(
+        "Create a new cue whose first step mirrors the currently selected settings. "
+        "Fixture-level selections are promoted to step-level assignments on the new cue.",
+    )
+    editor._save_new_cue_button.clicked.connect(editor._on_save_as_new_cue_clicked)
+    editor._save_new_cue_button.setEnabled(False)
+    button_row.addWidget(editor._save_new_cue_button)
     button_row.addStretch(1)
     layout.addLayout(button_row)
 
@@ -166,6 +185,11 @@ def install_live_panes(editor: PropertyCueEditor) -> None:
     # L10: any assignment Apply mutates the model, so drop the vfilter's
     # cached compile before the next preview rebuild uses stale data.
     editor._property_pane.assignment_applied.connect(editor._invalidate_cache)
+    # Switching property tabs is a "new context" for the two-step Cancel: a
+    # fresh press on a different tab starts counting from the first press.
+    editor._property_pane._tabs.currentChanged.connect(
+        lambda _i: editor._reset_cancel_context(),
+    )
     # Keep the XTouch bridge's fader layout + ENTER LED in lock-step with
     # the selection state. The bridge no-ops when preview isn't active, so
     # it is safe to wire these even outside preview mode.

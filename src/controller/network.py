@@ -442,6 +442,10 @@ class NetworkManager(QtCore.QObject, metaclass=QObjectSingletonMeta):
                     self._broadcaster.view_to_color.emit()
                 case proto.Console_pb2.ButtonCode.BTN_SAVE_SAVE:
                     self._broadcaster.save_button_pressed.emit()
+                case proto.Console_pb2.ButtonCode.BTN_CANCEL_CANCEL:
+                    self._broadcaster.desk_cancel_pressed.emit()
+                case proto.Console_pb2.ButtonCode.BTN_SHIFT:
+                    self._broadcaster.desk_shift_pressed.emit()
                 case proto.Console_pb2.ButtonCode.BTN_PAN_EDITSHOW:
                     self._broadcaster.view_to_file_editor.emit()
                 case proto.Console_pb2.ButtonCode.BTN_EQ_SHOWUI:

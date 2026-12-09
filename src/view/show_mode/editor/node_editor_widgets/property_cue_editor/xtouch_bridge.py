@@ -55,6 +55,11 @@ _STATIC_LIT_BUTTONS: tuple[int, ...] = (
     proto.Console_pb2.ButtonCode.BTN_DOWN_DOWN,
     proto.Console_pb2.ButtonCode.BTN_LEFT_LEFT,
     proto.Console_pb2.ButtonCode.BTN_RIGHT_RIGHT,
+    # CANCEL and SHIFT drive the editor's "clear assignment" and "save as new
+    # cue" actions while preview is active. SAVE is deliberately not in this
+    # list -- its global show-file-save meaning stays untouched.
+    proto.Console_pb2.ButtonCode.BTN_CANCEL_CANCEL,
+    proto.Console_pb2.ButtonCode.BTN_SHIFT,
 )
 
 _INVALIDATE_DEBOUNCE_MS = 50
