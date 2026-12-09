@@ -428,14 +428,16 @@ class MovingHeadTiltConventionTests(unittest.TestCase):
     """Pin the pan=0/tilt=0 convention used by the 3D visualizer.
 
     The ``movinghead.glb`` rest pose has the beam pointing at world +Y, so the tilt
-    rotation applied at the pivot node is offset by 180° to place user-angle tilt=0
-    at the parked (beam-down) direction. The default pan/tilt range matches the OFL
+    rotation applied at the pivot node is offset by 225° to centre the 0..270° OFL
+    sweep on straight-up — tilt=135° points up and the extremes (tilt=0, tilt=270)
+    fall 45° below horizontal on either side, so the 270° arc covers the top with
+    the missing 90° centred on the base. The default pan/tilt range matches the OFL
     ``angleStart``/``angleEnd`` convention used by every moving head we've surveyed
     (Robe Robin, Martin MAC, Varytec Hero, Chauvet DJ Intimidator).
     """
 
-    def test_tilt_zero_applies_180_degree_render_offset(self) -> None:
-        """``tilt=0`` must emit a 180° rotation at the Tilt pivot (beam parked down)."""
+    def test_tilt_zero_applies_225_degree_render_offset(self) -> None:
+        """``tilt=0`` must emit a 225° rotation at the Tilt pivot (45° below horizontal, back)."""
         from PySide6.QtWidgets import QApplication
         import sys as _sys
 
@@ -445,11 +447,11 @@ class MovingHeadTiltConventionTests(unittest.TestCase):
 
         head = MovingHead(object_id="test-head", pan=0.0, tilt=0.0)
         overrides = head.get_gltf_node_overrides()
-        self.assertEqual(overrides[MovingHead.TILT_NODE_NAME], (1.0, 0.0, 0.0, 180.0))
+        self.assertEqual(overrides[MovingHead.TILT_NODE_NAME], (1.0, 0.0, 0.0, 225.0))
         self.assertEqual(overrides[MovingHead.PAN_NODE_NAME], (0.0, 1.0, 0.0, 0.0))
 
-    def test_tilt_90_compounds_with_render_offset(self) -> None:
-        """User-angle tilt=90° composes to 270° applied rotation (beam horizontal, front)."""
+    def test_tilt_135_points_straight_up(self) -> None:
+        """User-angle tilt=135° (midpoint of 0..270 sweep) composes to 360° applied rotation."""
         from PySide6.QtWidgets import QApplication
         import sys as _sys
 
@@ -457,9 +459,9 @@ class MovingHeadTiltConventionTests(unittest.TestCase):
 
         from model.visualizer.stage.so_moving_head import MovingHead
 
-        head = MovingHead(object_id="test-head", pan=45.0, tilt=90.0)
+        head = MovingHead(object_id="test-head", pan=45.0, tilt=135.0)
         overrides = head.get_gltf_node_overrides()
-        self.assertEqual(overrides[MovingHead.TILT_NODE_NAME], (1.0, 0.0, 0.0, 270.0))
+        self.assertEqual(overrides[MovingHead.TILT_NODE_NAME], (1.0, 0.0, 0.0, 360.0))
         self.assertEqual(overrides[MovingHead.PAN_NODE_NAME], (0.0, 1.0, 0.0, 45.0))
 
     def test_default_pan_tilt_range_matches_ofl_convention(self) -> None:

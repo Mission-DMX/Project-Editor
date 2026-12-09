@@ -26,11 +26,13 @@ class MovingHead(StageObject):
 
     PAN_AXIS = (0.0, 1.0, 0.0)
     TILT_AXIS = (1.0, 0.0, 0.0)
-    # The ``movinghead.glb`` rest pose has the beam pointing at world +Y. Adding 180°
-    # at the tilt pivot places user-angle tilt=0 at the parked/down direction (-Y),
-    # matching the OFL ``angleStart=0`` convention for every moving head we've seen.
+    # The ``movinghead.glb`` rest pose has the beam pointing at world +Y. A 270° tilt
+    # sweep must cover the *upper* arc — the missing 90° is the slice blocked by the
+    # fixture's own base. Offsetting by 225° (= -135°) places the midpoint of the
+    # 0..270 range (tilt=135°) at straight up, so the extremes (tilt=0, tilt=270)
+    # fall 45° below horizontal on either side instead of passing through the base.
     # Rendering compensation only — never applied to ``self.tilt`` or serialized.
-    TILT_RENDER_OFFSET_DEG = 180.0
+    TILT_RENDER_OFFSET_DEG = 225.0
 
     def __init__(
         self,

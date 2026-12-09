@@ -20,6 +20,7 @@ class TimeInputWidget(QWidget):
     valueChanged = Signal(float)  # noqa: N815 - mirrors Qt signal naming
 
     def __init__(self, parent: QWidget | None = None) -> None:
+        """Initialize the widget with a zero value and the default range."""
         super().__init__(parent)
         self._value: float = 0.0
         self._minimum: float = 0.0
@@ -32,9 +33,11 @@ class TimeInputWidget(QWidget):
         layout.addWidget(self._button)
 
     def value(self) -> float:
+        """Return the current seconds value."""
         return self._value
 
     def setValue(self, seconds: float) -> None:  # noqa: N802 - Qt-style API
+        """Clamp ``seconds`` to the allowed range and update the display."""
         clamped = max(self._minimum, min(self._maximum, float(seconds)))
         if clamped == self._value:
             return
@@ -43,6 +46,7 @@ class TimeInputWidget(QWidget):
         self.valueChanged.emit(self._value)
 
     def setRange(self, minimum: float, maximum: float) -> None:  # noqa: N802 - Qt-style API
+        """Set the allowed ``[minimum, maximum]`` range and re-clamp the current value."""
         self._minimum = float(minimum)
         self._maximum = float(maximum)
         if self._value < self._minimum or self._value > self._maximum:

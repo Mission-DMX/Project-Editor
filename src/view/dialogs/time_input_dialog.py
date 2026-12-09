@@ -58,6 +58,7 @@ class TimeInputDialog(QDialog):
         maximum: float = 100000.0,
         parent: QWidget | None = None,
     ) -> None:
+        """Initialize the dialog with the starting value and allowed range."""
         super().__init__(parent)
         self.setWindowTitle("Edit time")
 
