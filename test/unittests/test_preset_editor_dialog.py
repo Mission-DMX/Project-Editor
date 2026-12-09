@@ -604,6 +604,40 @@ class PresetEditorDialogTests(unittest.TestCase):
         self.assertEqual(PresetHintType.COLOR, reloaded.hints[0].type)
         self.assertEqual("120.0,1.0,1.0", reloaded.hints[0].default)
 
+    def test_time_hint_default_preserved_on_round_trip(self) -> None:
+        """Regression: time hint defaults are preserved as a float seconds value."""
+        from model.virtual_filters.property_cues.presets import (
+            EffectPreset,
+            PresetHintSpec,
+            PresetHintType,
+            PresetKeyFrameEntry,
+            load_preset_library,
+        )
+        from view.show_mode.editor.node_editor_widgets.property_cue_editor.preset_editor.dialog import (
+            PresetEditorDialog,
+        )
+        user_dir = self._tmpdir()
+        existing = EffectPreset(
+            name="TimeHintPreset",
+            description="Carries a time hint",
+            applies_for="dimmer",
+            hints=(PresetHintSpec(id="hold_s", type=PresetHintType.TIME, default=2.5, minimum=0.0, maximum=60.0),),
+            kf_requests=(PresetKeyFrameEntry(duration_expr="{{hold_s}}", channel_exprs={"brightness_raw": "1.0"}),),
+            source_path=str(user_dir / "TimeHintPreset.json"),
+            is_builtin=False,
+        )
+        (user_dir / "TimeHintPreset.json").write_text("{}", encoding="utf-8")
+
+        dialog = PresetEditorDialog(existing=existing, user_dir=user_dir)
+        dialog._save()
+
+        empty_builtin = self._tmpdir()
+        library = load_preset_library(builtin_dir=str(empty_builtin), user_dir=str(user_dir))
+        reloaded = library["TimeHintPreset"]
+        self.assertEqual(1, len(reloaded.hints))
+        self.assertEqual(PresetHintType.TIME, reloaded.hints[0].type)
+        self.assertEqual(2.5, float(reloaded.hints[0].default))
+
 
 @unittest.skipUnless(_HAS_PYSIDE, "PresetEditorDialog requires PySide6")
 class PresetEditorDialogTransitionTest(unittest.TestCase):

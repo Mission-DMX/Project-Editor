@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QLabel,
     QRadioButton,
+    QStackedWidget,
     QWidget,
 )
 
@@ -20,6 +21,13 @@ if TYPE_CHECKING:
 
 from model.virtual_filters.property_cues.distribution import Distribution, DistributionMethod
 from view.utility_widgets.jogwheel_spinbox import JogwheelDoubleSpinBox
+from view.utility_widgets.time_input_widget import TimeInputWidget
+
+_TIME_AMPLITUDE_METHODS: frozenset[DistributionMethod] = frozenset({
+    DistributionMethod.PHASE_SIN,
+    DistributionMethod.PHASE_COS,
+    DistributionMethod.PHASE_SAW,
+})
 
 # Per-method UI copy. Centralises the human-readable labels and the unit
 # hints so the dropdown, the "Phase offset" / "Amplitude" labels and the
@@ -131,12 +139,22 @@ class DistributionControls(QGroupBox):
         self._amplitude.setRange(-1000.0, 1000.0)
         self._amplitude.setDecimals(4)
         self._amplitude.setValue(1.0)
+        # Mode-swapped secondary editor shown when the amplitude value is
+        # semantically "seconds of peak delay" (SINE/COS/SAW). The stack
+        # keeps both widgets alive so they can mirror each other on method
+        # change without losing the dialled value.
+        self._amplitude_time = TimeInputWidget()
+        self._amplitude_time.setRange(0.0, 1000.0)
+        self._amplitude_time.setValue(1.0)
+        self._amplitude_stack = QStackedWidget()
+        self._amplitude_stack.addWidget(self._amplitude)
+        self._amplitude_stack.addWidget(self._amplitude_time)
         self._introduction_only = QCheckBox("Introduction delay only")
         self._phase_label = QLabel("Phase offset")
         self._amplitude_label = QLabel("Amplitude")
         layout.addRow("Method", self._method)
         layout.addRow(self._phase_label, self._phase_offset)
-        layout.addRow(self._amplitude_label, self._amplitude)
+        layout.addRow(self._amplitude_label, self._amplitude_stack)
         layout.addRow("", self._introduction_only)
         self._description = QLabel()
         self._description.setWordWrap(True)
@@ -158,6 +176,9 @@ class DistributionControls(QGroupBox):
         self._method.currentIndexChanged.connect(self._refresh_warning)
         self._phase_offset.valueChanged.connect(self._refresh_warning)
         self._amplitude.valueChanged.connect(self._refresh_warning)
+        self._amplitude.valueChanged.connect(self._amplitude_time.setValue)
+        self._amplitude_time.valueChanged.connect(self._refresh_warning)
+        self._amplitude_time.valueChanged.connect(self._amplitude.setValue)
         self._refresh_method_ui()
         self._refresh_warning()
 
@@ -224,7 +245,11 @@ class DistributionControls(QGroupBox):
         )
         self._phase_offset.setToolTip(ui.get("phase_tooltip", ""))
         self._amplitude.setToolTip(ui.get("amplitude_tooltip", ""))
+        self._amplitude_time.setToolTip(ui.get("amplitude_tooltip", ""))
         self._description.setText(ui.get("description", ""))
+        self._amplitude_stack.setCurrentWidget(
+            self._amplitude_time if method in _TIME_AMPLITUDE_METHODS else self._amplitude,
+        )
 
     def set_distribution(self, dist: Distribution) -> None:
         for i in range(self._method.count()):

@@ -64,6 +64,7 @@ from view.show_mode.editor.node_editor_widgets.property_cue_editor.editors._prop
     TRANSITION_LABELS,
 )
 from view.utility_widgets.jogwheel_spinbox import JogwheelDoubleSpinBox, JogwheelSpinBox
+from view.utility_widgets.time_input_widget import TimeInputWidget
 
 logger = getLogger(__name__)
 
@@ -71,7 +72,7 @@ logger = getLogger(__name__)
 # derive from :data:`_property_registry.REGISTRY` so there is no second table
 # to keep in sync with the compiler.
 _APPLIES_FOR_CHOICES = tuple(e.id for e in properties_in_order())
-_HINT_TYPE_CHOICES = ("float", "int", "color")
+_HINT_TYPE_CHOICES = ("float", "int", "color", "time")
 
 # Populated from the registry at import time; kept as a dict for subscript-style
 # access by existing readers (tests, debugger utilities).
@@ -126,7 +127,8 @@ def _build_hint_default_widget(hint_type: str, default: str) -> QWidget:
     """Return the editor widget appropriate for a hint's default value.
 
     colour hints get a plain :class:`QLineEdit` so ``"0,0,0"`` round-trips
-    unchanged; int hints get :class:`JogwheelSpinBox`; float hints get the
+    unchanged; int hints get :class:`JogwheelSpinBox`; time hints get a
+    :class:`TimeInputWidget` showing ``HH:MM:SS.mmm``; float hints get the
     original :class:`JogwheelDoubleSpinBox`.
     """
     if hint_type == "color":
@@ -141,6 +143,14 @@ def _build_hint_default_widget(hint_type: str, default: str) -> QWidget:
         except (TypeError, ValueError):
             spin_i.setValue(0)
         return spin_i
+    if hint_type == "time":
+        time_widget = TimeInputWidget()
+        time_widget.setRange(0.0, 100000.0)
+        try:
+            time_widget.setValue(float(default) if default else 0.0)
+        except (TypeError, ValueError):
+            time_widget.setValue(0.0)
+        return time_widget
     spin_f = JogwheelDoubleSpinBox()
     spin_f.setRange(-1_000_000.0, 1_000_000.0)
     spin_f.setDecimals(3)
@@ -503,7 +513,7 @@ class PresetEditorDialog(QDialog):
             return
         current = self._hints_table.cellWidget(row, 2)
         prior_value = ""
-        if isinstance(current, (JogwheelDoubleSpinBox, JogwheelSpinBox)):
+        if isinstance(current, (JogwheelDoubleSpinBox, JogwheelSpinBox, TimeInputWidget)):
             prior_value = str(current.value())
         elif isinstance(current, QLineEdit):
             prior_value = current.text()
@@ -670,6 +680,11 @@ class PresetEditorDialog(QDialog):
                     default_value = int(default_widget.value())
                 else:
                     default_value = 0
+            elif type_name == "time":
+                if isinstance(default_widget, (TimeInputWidget, JogwheelDoubleSpinBox, JogwheelSpinBox)):
+                    default_value = float(default_widget.value())
+                else:
+                    default_value = 0.0
             else:  # float
                 if isinstance(default_widget, (JogwheelDoubleSpinBox, JogwheelSpinBox)):
                     default_value = float(default_widget.value())

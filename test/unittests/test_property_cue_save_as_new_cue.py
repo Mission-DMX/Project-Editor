@@ -79,6 +79,7 @@ class SaveAsNewCueTests(unittest.TestCase):
         return cue
 
     def test_step_level_selection_deep_copies_whole_step(self) -> None:
+        """Save-as-new-cue with step-level selection deep-copies the whole step into the new cue."""
         editor, f = self._make_editor()
         self._seed_step(f, node_assignments={
             "": {"dimmer": {"brightness": 0.5}},
@@ -116,6 +117,7 @@ class SaveAsNewCueTests(unittest.TestCase):
         )
 
     def test_fixture_level_selection_promotes_to_step_level(self) -> None:
+        """A fixture-level selection is promoted into the step-level ("") bucket of the new cue."""
         editor, f = self._make_editor()
         self._seed_step(f, node_assignments={
             "fixture:a": {"dimmer": {"brightness": 0.75}},
@@ -149,6 +151,7 @@ class SaveAsNewCueTests(unittest.TestCase):
         self.assertEqual(8, new_step.fade_in_40hz)
 
     def test_multi_fixture_selection_later_entry_wins(self) -> None:
+        """When multiple fixtures are selected, overlapping properties resolve to the last-selected fixture's values."""
         editor, f = self._make_editor()
         self._seed_step(f, node_assignments={
             "fixture:a": {"dimmer": {"brightness": 0.2}},

@@ -22,6 +22,7 @@ from model.virtual_filters.property_cues.presets.loader import load_preset_libra
 from model.virtual_filters.property_cues.presets.model import PresetHintType
 from view.show_mode.show_ui_widgets.debug_viz_widgets import ColorLabel
 from view.utility_widgets.jogwheel_spinbox import JogwheelDoubleSpinBox, JogwheelSpinBox
+from view.utility_widgets.time_input_widget import TimeInputWidget
 
 if TYPE_CHECKING:
     from model.virtual_filters.property_cues.presets.model import EffectPreset, PresetHintSpec
@@ -145,7 +146,7 @@ class PresetPanel(QGroupBox):
             # Any hint value that feeds a Jinja warning expression could flip
             # a warning on or off; wire each widget's change signal so the
             # label refreshes as the user dials values in.
-            if isinstance(widget, (JogwheelDoubleSpinBox, JogwheelSpinBox)):
+            if isinstance(widget, (JogwheelDoubleSpinBox, JogwheelSpinBox, TimeInputWidget)):
                 widget.valueChanged.connect(self._refresh_warning)
             elif isinstance(widget, QLineEdit):
                 widget.textChanged.connect(self._refresh_warning)
@@ -223,6 +224,16 @@ class PresetPanel(QGroupBox):
             w3 = _ColorHintWidget()
             w3.set_value(str(hint.default))
             return w3
+        if hint.type is PresetHintType.TIME:
+            w4 = TimeInputWidget()
+            lo_t = float(hint.minimum) if hint.minimum is not None else 0.0
+            hi_t = float(hint.maximum) if hint.maximum is not None else 100000.0
+            w4.setRange(lo_t, hi_t)
+            try:
+                w4.setValue(float(hint.default))
+            except (TypeError, ValueError):
+                pass
+            return w4
         line = QLineEdit()
         line.setText(str(hint.default))
         return line
@@ -240,7 +251,7 @@ class PresetPanel(QGroupBox):
             widget = self._hint_widgets.get(hint.id)
             if widget is None:
                 continue
-            if isinstance(widget, (JogwheelDoubleSpinBox, JogwheelSpinBox, _ColorHintWidget)):
+            if isinstance(widget, (JogwheelDoubleSpinBox, JogwheelSpinBox, _ColorHintWidget, TimeInputWidget)):
                 out[hint.id] = widget.value()
             elif isinstance(widget, QLineEdit):
                 out[hint.id] = widget.text()
@@ -273,6 +284,11 @@ class PresetPanel(QGroupBox):
             if isinstance(widget, (JogwheelDoubleSpinBox, JogwheelSpinBox)):
                 try:
                     widget.setValue(type(widget.value())(value))
+                except (TypeError, ValueError):
+                    continue
+            elif isinstance(widget, TimeInputWidget):
+                try:
+                    widget.setValue(float(value))
                 except (TypeError, ValueError):
                     continue
             elif isinstance(widget, _ColorHintWidget):

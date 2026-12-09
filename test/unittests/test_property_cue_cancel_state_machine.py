@@ -100,6 +100,7 @@ class CancelStateMachineTests(unittest.TestCase):
         return editor, f, step
 
     def test_first_press_removes_only_active_property(self) -> None:
+        """A first Cancel press clears only the currently selected property, not the whole bucket."""
         editor, _f, step = self._make_editor_with_assignments()
         editor._step_tree = _StubTree()
         editor._property_pane = _StubPane(["fixture:a"], "dimmer")
@@ -108,6 +109,7 @@ class CancelStateMachineTests(unittest.TestCase):
         self.assertIn("focus", step.assignments["fixture:a"].by_property)
 
     def test_second_press_removes_whole_bucket(self) -> None:
+        """A second consecutive Cancel press clears the entire fixture bucket; a third is a no-op."""
         editor, _f, step = self._make_editor_with_assignments()
         editor._step_tree = _StubTree()
         editor._property_pane = _StubPane(["fixture:a"], "dimmer")
@@ -120,6 +122,7 @@ class CancelStateMachineTests(unittest.TestCase):
         editor._on_cancel_clicked()
 
     def test_tab_change_resets_press_counter(self) -> None:
+        """Switching property tabs between presses must reset the press counter back to "first press"."""
         editor, _f, step = self._make_editor_with_assignments()
         pane = _StubPane(["fixture:a"], "dimmer")
         editor._step_tree = _StubTree()
@@ -136,6 +139,7 @@ class CancelStateMachineTests(unittest.TestCase):
         self.assertNotIn("fixture:a", step.assignments)
 
     def test_selection_change_resets_press_counter(self) -> None:
+        """Changing the step-tree selection between presses must reset the press counter."""
         from model.virtual_filters.property_cues.model.property_step import (
             ManualPropertyAssignment,
             PropertyAssignments,

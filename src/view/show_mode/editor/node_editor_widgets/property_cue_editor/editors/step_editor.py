@@ -7,12 +7,14 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QFormLayout,
+    QHBoxLayout,
+    QLabel,
     QLineEdit,
     QVBoxLayout,
     QWidget,
 )
 
-from view.utility_widgets.jogwheel_spinbox import JogwheelDoubleSpinBox
+from view.utility_widgets.time_input_widget import TimeInputWidget
 
 if TYPE_CHECKING:
     from model.virtual_filters.property_cues.model.model import PropertyCueFilterModel
@@ -45,18 +47,19 @@ class StepEditor(QWidget):
         layout = QVBoxLayout()
         form = QFormLayout()
         self._name_edit = QLineEdit()
-        self._duration = JogwheelDoubleSpinBox()
+        self._duration = TimeInputWidget()
         self._duration.setRange(0.025, 100000.0)
-        self._duration.setDecimals(3)
-        self._duration.setSingleStep(0.1)
         self._duration.setValue(1.0)
-        self._fade_in = JogwheelDoubleSpinBox()
+        self._fade_in = TimeInputWidget()
         self._fade_in.setRange(0.0, 100000.0)
-        self._fade_in.setDecimals(3)
-        self._fade_in.setSingleStep(0.1)
+        time_row = QHBoxLayout()
+        time_row.addWidget(self._duration)
+        time_row.addSpacing(16)
+        time_row.addWidget(QLabel("Fade-in (s)"))
+        time_row.addWidget(self._fade_in)
+        time_row.addStretch(1)
         form.addRow("Name", self._name_edit)
-        form.addRow("Duration (s)", self._duration)
-        form.addRow("Fade-in (s)", self._fade_in)
+        form.addRow("Duration (s)", time_row)
         layout.addLayout(form)
         self.setLayout(layout)
 

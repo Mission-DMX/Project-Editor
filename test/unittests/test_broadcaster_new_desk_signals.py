@@ -23,6 +23,7 @@ def setUpModule() -> None:  # noqa: N802 - unittest hook naming
 
 
 def tearDownModule() -> None:  # noqa: N802 - unittest hook naming
+    """Re-enable the garbage collector disabled in ``setUpModule``."""
     gc.enable()
 
 
@@ -31,6 +32,7 @@ class NewDeskSignalsTests(unittest.TestCase):
     """Verify the new ``desk_cancel_pressed`` / ``desk_shift_pressed`` signals."""
 
     def test_desk_cancel_pressed_signal_fires(self) -> None:
+        """Emitting ``desk_cancel_pressed`` must invoke a connected slot exactly once."""
         from model.broadcaster import Broadcaster
         bc = Broadcaster()
         hits = []
@@ -43,6 +45,7 @@ class NewDeskSignalsTests(unittest.TestCase):
             bc.desk_cancel_pressed.disconnect(slot)
 
     def test_desk_shift_pressed_signal_fires(self) -> None:
+        """Emitting ``desk_shift_pressed`` must invoke a connected slot exactly once."""
         from model.broadcaster import Broadcaster
         bc = Broadcaster()
         hits = []

@@ -10,12 +10,15 @@ class PresetHintType(Enum):
     """Supported hint value types.
 
     Hints with type ``COLOR`` encode their default as an ``"h,s,i"`` string
-    consumable by :meth:`ColorHSI.from_filter_str`.
+    consumable by :meth:`ColorHSI.from_filter_str`. Hints with type
+    ``TIME`` store a float number of seconds; the editor renders them with
+    the formatted :class:`TimeInputWidget` instead of a raw spin box.
     """
 
     FLOAT = "float"
     INT = "int"
     COLOR = "color"
+    TIME = "time"
 
 
 @dataclass(slots=True, frozen=True)

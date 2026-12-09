@@ -69,6 +69,7 @@ class CueContextMenuTests(unittest.TestCase):
         return editor, f
 
     def test_context_menu_enable_state_for_middle_row(self) -> None:
+        """All five cue-context-menu actions are enabled when a middle row is selected."""
         from PySide6.QtCore import QPoint
         editor, f = self._make_editor_with_cues(["A", "B", "C"])
         editor._cue_table.selectRow(1)
@@ -86,6 +87,7 @@ class CueContextMenuTests(unittest.TestCase):
         editor._cue_menu.close()
 
     def test_move_up_disabled_at_first_row(self) -> None:
+        """``Move Up`` is disabled on the first cue row; ``Move Down`` remains enabled."""
         from PySide6.QtCore import QPoint
         editor, f = self._make_editor_with_cues(["A", "B"])
         editor._cue_table.selectRow(0)
@@ -97,6 +99,7 @@ class CueContextMenuTests(unittest.TestCase):
         editor._cue_menu.close()
 
     def test_move_down_disabled_at_last_row(self) -> None:
+        """``Move Down`` is disabled on the last cue row; ``Move Up`` remains enabled."""
         from PySide6.QtCore import QPoint
         editor, f = self._make_editor_with_cues(["A", "B"])
         editor._cue_table.selectRow(1)
@@ -108,6 +111,7 @@ class CueContextMenuTests(unittest.TestCase):
         editor._cue_menu.close()
 
     def test_all_actions_disabled_when_no_selection(self) -> None:
+        """Every cue-context-menu action is disabled when the cue table has no selection."""
         from PySide6.QtCore import QPoint
         from model.virtual_filters.property_cues.vfilter import PropertyBasedCueFilter
         from view.show_mode.editor.node_editor_widgets.property_cue_editor.widget import (
@@ -122,6 +126,7 @@ class CueContextMenuTests(unittest.TestCase):
         editor._cue_menu.close()
 
     def test_duplicate_cue_deep_copies(self) -> None:
+        """``Duplicate`` creates an independent copy so mutations to the original don't bleed into the clone."""
         editor, f = self._make_editor_with_cues(["Alpha"])
         editor._cue_table.selectRow(0)
         editor._duplicate_cue()

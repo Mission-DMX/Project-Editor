@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from model.filter_data.transfer_function import TransferFunction
 
-_ALLOWED_HINT_TYPES = {"float", "int", "color"}
+_ALLOWED_HINT_TYPES = {"float", "int", "color", "time"}
 _ALLOWED_TRANSITIONS = set(TransferFunction.values())
 
 
@@ -15,7 +15,7 @@ def validate(blob: dict) -> list[str]:
     The required shape is: top-level ``name``, ``applies_for`` and
     ``kf_requests`` (array of ``{duration, channels}`` objects); optional
     ``description`` and ``hints``. Hint ``type`` must be ``"float"``,
-    ``"int"`` or ``"color"``.
+    ``"int"``, ``"color"`` or ``"time"``.
     """
     errors: list[str] = []
     if not isinstance(blob, dict):
