@@ -63,6 +63,16 @@ class PresetLoaderTest(unittest.TestCase):
         self.assertTrue(library["Star"].is_builtin)
         self.assertEqual("position", library["Star"].applies_for)
         self.assertEqual(10, len(library["Star"].kf_requests))
+        for name, expected_kfs in (
+            ("Figure 8", 16),
+            ("Diamond", 4),
+            ("Square", 4),
+            ("Lissajous", 32),
+        ):
+            self.assertIn(name, library, f"built-in preset {name!r} not loaded")
+            self.assertTrue(library[name].is_builtin)
+            self.assertEqual("position", library[name].applies_for)
+            self.assertEqual(expected_kfs, len(library[name].kf_requests))
 
     def test_user_shadows_builtin(self) -> None:
         """Verify a user preset with the same name shadows its built-in counterpart."""
@@ -340,6 +350,144 @@ class PresetEvaluatorTest(unittest.TestCase):
         self.assertAlmostEqual(1.0, value.saturation)
         self.assertAlmostEqual(0.5, value.intensity)
         self.assertEqual(5, color_requests[0].timestep_40hz)
+
+
+class NewShapePresetsEvaluateTest(unittest.TestCase):
+    """Smoke-evaluate the figure-8/diamond/square/lissajous presets at their defaults."""
+
+    _SHAPE_HINTS = {
+        "seconds": 10,
+        "size": 1,
+        "distance": 10,
+        "pan_range_deg": 540,
+        "tilt_range_deg": 270,
+    }
+
+    def _preset(self, name: str) -> EffectPreset:
+        library = load_preset_library()
+        return library[name]
+
+    def test_evaluate_figure_8_produces_expected_keyframes(self) -> None:
+        """Verify the Figure 8 preset renders 16 keyframes crossing through the centre."""
+        preset = self._preset("Figure 8")
+        requests = evaluate_preset(
+            preset=preset,
+            hint_values=self._SHAPE_HINTS,
+            step_start_40hz=0,
+            step_duration_40hz=400,
+            per_child_delay_seconds=0.0,
+        )
+        pan_value = requests["pan_value"]
+        tilt_value = requests["tilt_value"]
+        self.assertEqual(16, len(pan_value))
+        self.assertEqual(16, len(tilt_value))
+        # Keyframe 0 is the crossing point: both axes sit at centre.
+        self.assertAlmostEqual(0.5, float(pan_value[0].requested_value), places=4)
+        self.assertAlmostEqual(0.5, float(tilt_value[0].requested_value), places=4)
+        # Keyframe 8 is the second crossing (other half of the 8): also centre.
+        self.assertAlmostEqual(0.5, float(pan_value[8].requested_value), places=4)
+        self.assertAlmostEqual(0.5, float(tilt_value[8].requested_value), places=4)
+
+    def test_evaluate_diamond_produces_four_vertices(self) -> None:
+        """Verify the Diamond preset lands on top/right/bottom/left vertices in order."""
+        preset = self._preset("Diamond")
+        requests = evaluate_preset(
+            preset=preset,
+            hint_values=self._SHAPE_HINTS,
+            step_start_40hz=0,
+            step_duration_40hz=400,
+            per_child_delay_seconds=0.0,
+        )
+        pan_value = requests["pan_value"]
+        tilt_value = requests["tilt_value"]
+        self.assertEqual(4, len(pan_value))
+        self.assertEqual(4, len(tilt_value))
+        amp_pan = 1 * 57.2958 / (10 * 540)
+        amp_tilt = 1 * 57.2958 / (10 * 270)
+        # Top: pan centre, tilt centre + amp.
+        self.assertAlmostEqual(0.5, float(pan_value[0].requested_value), places=4)
+        self.assertAlmostEqual(0.5 + amp_tilt, float(tilt_value[0].requested_value), places=4)
+        # Right: pan centre + amp, tilt centre.
+        self.assertAlmostEqual(0.5 + amp_pan, float(pan_value[1].requested_value), places=4)
+        self.assertAlmostEqual(0.5, float(tilt_value[1].requested_value), places=4)
+        # Bottom: pan centre, tilt centre - amp.
+        self.assertAlmostEqual(0.5, float(pan_value[2].requested_value), places=4)
+        self.assertAlmostEqual(0.5 - amp_tilt, float(tilt_value[2].requested_value), places=4)
+        # Left: pan centre - amp, tilt centre.
+        self.assertAlmostEqual(0.5 - amp_pan, float(pan_value[3].requested_value), places=4)
+        self.assertAlmostEqual(0.5, float(tilt_value[3].requested_value), places=4)
+
+    def test_evaluate_square_produces_four_corners(self) -> None:
+        """Verify the Square preset lands on all four corners of the axis-aligned bbox."""
+        preset = self._preset("Square")
+        requests = evaluate_preset(
+            preset=preset,
+            hint_values=self._SHAPE_HINTS,
+            step_start_40hz=0,
+            step_duration_40hz=400,
+            per_child_delay_seconds=0.0,
+        )
+        pan_value = requests["pan_value"]
+        tilt_value = requests["tilt_value"]
+        self.assertEqual(4, len(pan_value))
+        self.assertEqual(4, len(tilt_value))
+        amp_pan = 1 * 57.2958 / (10 * 540)
+        amp_tilt = 1 * 57.2958 / (10 * 270)
+        corners = [
+            (0.5 - amp_pan, 0.5 + amp_tilt),  # top-left
+            (0.5 + amp_pan, 0.5 + amp_tilt),  # top-right
+            (0.5 + amp_pan, 0.5 - amp_tilt),  # bottom-right
+            (0.5 - amp_pan, 0.5 - amp_tilt),  # bottom-left
+        ]
+        for i, (expected_pan, expected_tilt) in enumerate(corners):
+            self.assertAlmostEqual(expected_pan, float(pan_value[i].requested_value), places=4)
+            self.assertAlmostEqual(expected_tilt, float(tilt_value[i].requested_value), places=4)
+
+    def test_evaluate_lissajous_uses_sin_filter_and_pi_global(self) -> None:
+        """Verify the Lissajous preset renders through the new sin filter / pi global.
+
+        Also checks the characteristic signatures of a 3:2 Lissajous with 90°
+        phase: the pan starts at the right edge (sin(π/2)=1) and the tilt
+        starts at the centre (sin(0)=0).
+        """
+        preset = self._preset("Lissajous")
+        hints = {
+            **self._SHAPE_HINTS,
+            "freq_x": 3,
+            "freq_y": 2,
+            "phase_deg": 90,
+        }
+        requests = evaluate_preset(
+            preset=preset,
+            hint_values=hints,
+            step_start_40hz=0,
+            step_duration_40hz=400,
+            per_child_delay_seconds=0.0,
+        )
+        pan_value = requests["pan_value"]
+        tilt_value = requests["tilt_value"]
+        self.assertEqual(32, len(pan_value))
+        self.assertEqual(32, len(tilt_value))
+        amp_pan = 1 * 57.2958 / (10 * 540)
+        amp_tilt = 1 * 57.2958 / (10 * 270)
+        # Keyframe 0: pan = sin(0 + π/2) = 1 -> pan_center + amp_pan.
+        #             tilt = sin(0) = 0 -> tilt_center.
+        self.assertAlmostEqual(0.5 + amp_pan, float(pan_value[0].requested_value), places=4)
+        self.assertAlmostEqual(0.5, float(tilt_value[0].requested_value), places=4)
+
+
+class JinjaMathExtendedFiltersTest(unittest.TestCase):
+    """The shared Jinja env must expose ``sin`` / ``cos`` filters and the ``pi`` global."""
+
+    def test_sin_cos_filters_and_pi_global(self) -> None:
+        """Verify ``(pi / 2) | sin`` renders to 1.0 and ``pi | cos`` renders to -1.0."""
+        from controller.utils.jinja_math import get_math_enabled_jinja_env
+
+        env = get_math_enabled_jinja_env()
+        self.assertAlmostEqual(1.0, float(env.from_string("{{ (pi / 2) | sin }}").render()), places=6)
+        self.assertAlmostEqual(-1.0, float(env.from_string("{{ pi | cos }}").render()), places=6)
+        self.assertAlmostEqual(0.0, float(env.from_string("{{ 0 | sin }}").render()), places=6)
+        self.assertAlmostEqual(1.0, float(env.from_string("{{ 0 | cos }}").render()), places=6)
 
 
 class PresetLibraryCacheTest(unittest.TestCase):

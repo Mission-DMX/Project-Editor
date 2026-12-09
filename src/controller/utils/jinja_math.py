@@ -9,6 +9,8 @@ other.
 
 from __future__ import annotations
 
+import math
+
 from jinja2 import Environment, StrictUndefined
 
 
@@ -40,12 +42,38 @@ def _mod(value: str, arg: str) -> str:
     return str(int(int(value) % divisor))
 
 
+def _sin(value: float | str) -> float:
+    """Return the sine of ``value`` (in radians).
+
+    Returns a float (not a string like the integer filters) so the result
+    can participate in further arithmetic inside the same Jinja expression.
+    """
+    return math.sin(float(value))
+
+
+def _cos(value: float | str) -> float:
+    """Return the cosine of ``value`` (in radians).
+
+    Returns a float (not a string like the integer filters) so the result
+    can participate in further arithmetic inside the same Jinja expression.
+    """
+    return math.cos(float(value))
+
+
 def get_math_enabled_jinja_env() -> Environment:
-    """Return a Jinja environment with the math filters (``add``, ``sub``, ``mul``, ``div``, ``mod``)."""
+    """Return a Jinja environment with math filters and the ``pi`` global.
+
+    Integer filters: ``add``, ``sub``, ``mul``, ``div``, ``mod``.
+    Float trig filters: ``sin``, ``cos`` (argument in radians).
+    Globals: ``pi``.
+    """
     env = Environment(undefined=StrictUndefined)  # noqa: S701 the editor is not a web page.
     env.filters["add"] = _add
     env.filters["sub"] = _sub
     env.filters["mul"] = _mul
     env.filters["div"] = _div
     env.filters["mod"] = _mod
+    env.filters["sin"] = _sin
+    env.filters["cos"] = _cos
+    env.globals["pi"] = math.pi
     return env
