@@ -488,15 +488,31 @@ class PositionPropertyTest(unittest.TestCase):
     """Tests for PositionProperty channel specs and request generation."""
 
     def test_channel_specs(self) -> None:
-        """Verify PositionProperty exposes pan/tilt value and curvesel channels."""
+        """Verify PositionProperty exposes pan/tilt value, curvesel and trig-parameter channels.
+
+        The ``factor_inner`` / ``factor_outer`` / ``phase`` / ``offset``
+        channels feed the native sin/cos trig filters in the pan/tilt
+        postprocess chain so a preset can shape the sine wave per step
+        (frequency via factor_inner, amplitude via factor_outer, phase,
+        DC centre via offset) and fish produces continuous motion rather
+        than interpolating between discrete sample keyframes.
+        """
         specs = PositionProperty().channel_specs
         names_to_types = {s.name: s.data_type for s in specs}
         self.assertEqual(
             {
                 "pan_value": DataType.DT_DOUBLE,
                 "pan_curvesel": DataType.DT_8_BIT,
+                "pan_factor_inner": DataType.DT_DOUBLE,
+                "pan_factor_outer": DataType.DT_DOUBLE,
+                "pan_phase": DataType.DT_DOUBLE,
+                "pan_offset": DataType.DT_DOUBLE,
                 "tilt_value": DataType.DT_DOUBLE,
                 "tilt_curvesel": DataType.DT_8_BIT,
+                "tilt_factor_inner": DataType.DT_DOUBLE,
+                "tilt_factor_outer": DataType.DT_DOUBLE,
+                "tilt_phase": DataType.DT_DOUBLE,
+                "tilt_offset": DataType.DT_DOUBLE,
             },
             names_to_types,
         )

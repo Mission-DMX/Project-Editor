@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 import time
 from logging import getLogger
 from typing import TYPE_CHECKING
@@ -19,6 +20,7 @@ from model.visualizer.dmx.dmx_parser import (
 from model.visualizer.stage.so_moving_head import MovingHead
 from model.visualizer.stage.so_par_can import ParCan
 from model.visualizer.stage.so_pixel_fixture import PixelFixture
+from utility import resource_path
 from view.visualizer.add_fixture_dialog import AddFixtureDialog, fixture_label
 from view.visualizer.stage_group_name_dialog import GroupNameDialog
 
@@ -72,6 +74,7 @@ class StageEditorWidget(QtWidgets.QWidget):
     group_requested = QtCore.Signal(list, str)  # (fixture_ids, group_name)
     remove_group_requested = QtCore.Signal(str)  # group_id
     dmx_toggled = QtCore.Signal(bool)  # True = start, False = stop
+    screenshot_requested = QtCore.Signal()  # click on the camera button
 
     def __init__(
         self,
@@ -128,6 +131,13 @@ class StageEditorWidget(QtWidgets.QWidget):
         self._dmx_cb.setToolTip("Enable/disable live DMX reception from Fish")
         self._dmx_cb.toggled.connect(self._on_dmx_live_toggled)
         list_header.addWidget(self._dmx_cb)
+
+        # Screenshot button (icon-only, sits next to DMX Live).
+        self._screenshot_btn = QtWidgets.QToolButton()
+        self._screenshot_btn.setIcon(QtGui.QIcon(resource_path(os.path.join("resources", "icons", "camera.svg"))))
+        self._screenshot_btn.setToolTip("record screenshot")
+        self._screenshot_btn.clicked.connect(self.screenshot_requested.emit)
+        list_header.addWidget(self._screenshot_btn)
 
         root.addLayout(list_header)
 

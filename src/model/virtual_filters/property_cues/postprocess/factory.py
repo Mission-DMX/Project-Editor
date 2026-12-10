@@ -29,6 +29,10 @@ from model.virtual_filters.property_cues.capability_wiring import (
     BRIGHTNESS_RAW,
     DUTY_CYCLE,
     POSITION_CURVESEL_SUFFIX,
+    POSITION_FACTOR_INNER_SUFFIX,
+    POSITION_FACTOR_OUTER_SUFFIX,
+    POSITION_OFFSET_SUFFIX,
+    POSITION_PHASE_SUFFIX,
     POSITION_VALUE_SUFFIX,
     STROBEFREQ,
 )
@@ -123,10 +127,18 @@ def _position_chain(capability: str, raw_range: tuple[int, int] | None,
 
     Layout (``*`` denotes filters this strategy creates):
 
-    ``cue_filter`` --+--> ``*_sin`` (sin) ------+
-                     +--> ``*_cos`` (cos) ------+--> ``*_switch`` --> ``*_range`` --> external
-                     +---------------------------+                        ^
-    curvesel --------------------------------------------------------- select
+    ``cue_filter`` --+--> ``*_sin`` (sin) --+
+                     +--> ``*_cos`` (cos) --+--> ``*_switch`` --> ``*_range`` --> external
+                     +------- value --------+              ^
+    curvesel ----------------------------------------- select
+
+    The sin/cos filters compute ``factor_outer * sin((value + phase) * factor_inner) + offset``
+    (same for cos). With :class:`PositionProperty`'s defaults
+    (``factor_outer = 0.5``, ``offset = 0.5``, ``factor_inner = 2π``), a
+    linear ``value`` ramp 0 → 1 traces one full sine cycle spanning the
+    normalised [0, 1] DMX range, so the switch output is directly in the
+    same range as the direct ``value`` branch and no intermediate rescale
+    is needed before the final 16-bit range adapter.
     """
     prefix = ctx.channel_name_prefix
     cue_fid = ctx.cue_filter_id
@@ -134,6 +146,10 @@ def _position_chain(capability: str, raw_range: tuple[int, int] | None,
 
     value_src = f"{cue_fid}:{prefix}__{capability}{POSITION_VALUE_SUFFIX}"
     curvesel_src = f"{cue_fid}:{prefix}__{capability}{POSITION_CURVESEL_SUFFIX}"
+    factor_inner_src = f"{cue_fid}:{prefix}__{capability}{POSITION_FACTOR_INNER_SUFFIX}"
+    factor_outer_src = f"{cue_fid}:{prefix}__{capability}{POSITION_FACTOR_OUTER_SUFFIX}"
+    phase_src = f"{cue_fid}:{prefix}__{capability}{POSITION_PHASE_SUFFIX}"
+    offset_src = f"{cue_fid}:{prefix}__{capability}{POSITION_OFFSET_SUFFIX}"
 
     sin_id = f"{base_id}_sin"
     cos_id = f"{base_id}_cos"
@@ -150,42 +166,19 @@ def _position_chain(capability: str, raw_range: tuple[int, int] | None,
         ctx.scene, int(FilterTypeEnumeration.FILTER_TRIGONOMETRICS_SIN), sin_id, pos=ctx.pos,
     )
     sin_filter.channel_links["value_in"] = value_src
+    sin_filter.channel_links["factor_inner"] = factor_inner_src
+    sin_filter.channel_links["factor_outer"] = factor_outer_src
+    sin_filter.channel_links["phase"] = phase_src
+    sin_filter.channel_links["offset"] = offset_src
 
     cos_filter = construct_filter_instance(
         ctx.scene, int(FilterTypeEnumeration.FILTER_TRIGONOMETRICS_COSIN), cos_id, pos=ctx.pos,
     )
     cos_filter.channel_links["value_in"] = value_src
-
-    # L23: sin/cos trig filters emit floats in [-1.0, 1.0]. Feeding them
-    # into the final [0, 1]-input range adapter would clamp the entire
-    # negative half of the waveform onto the low bound, so a cos pan curve
-    # only ever reached the positive half of the fixture's mechanical
-    # travel. Remap each trig output into [0.0, 1.0] here so the switch's
-    # three inputs share a common range and the direct branch (which
-    # already carries values in [0, 1]) still maps correctly through the
-    # main range adapter.
-    sin_rescale_id = f"{base_id}_sin_to_01"
-    cos_rescale_id = f"{base_id}_cos_to_01"
-    sin_rescale = construct_filter_instance(
-        ctx.scene, int(FilterTypeEnumeration.FILTER_ADAPTER_FLOAT_TO_FLOAT_RANGE),
-        sin_rescale_id, pos=ctx.pos,
-        filter_configurations={
-            "lower_bound_in": "-1.0", "upper_bound_in": "1.0",
-            "lower_bound_out": "0.0", "upper_bound_out": "1.0",
-            "limit_range": "1",
-        },
-    )
-    sin_rescale.channel_links["value_in"] = f"{sin_id}:value"
-    cos_rescale = construct_filter_instance(
-        ctx.scene, int(FilterTypeEnumeration.FILTER_ADAPTER_FLOAT_TO_FLOAT_RANGE),
-        cos_rescale_id, pos=ctx.pos,
-        filter_configurations={
-            "lower_bound_in": "-1.0", "upper_bound_in": "1.0",
-            "lower_bound_out": "0.0", "upper_bound_out": "1.0",
-            "limit_range": "1",
-        },
-    )
-    cos_rescale.channel_links["value_in"] = f"{cos_id}:value"
+    cos_filter.channel_links["factor_inner"] = factor_inner_src
+    cos_filter.channel_links["factor_outer"] = factor_outer_src
+    cos_filter.channel_links["phase"] = phase_src
+    cos_filter.channel_links["offset"] = offset_src
 
     switch_filter = construct_filter_instance(
         ctx.scene, int(FilterTypeEnumeration.FILTER_SWITCH_FLOAT), switch_id, pos=ctx.pos,
@@ -193,8 +186,8 @@ def _position_chain(capability: str, raw_range: tuple[int, int] | None,
     )
     switch_filter.channel_links["select"] = curvesel_src
     switch_filter.channel_links["0"] = value_src
-    switch_filter.channel_links["1"] = f"{sin_rescale_id}:value"
-    switch_filter.channel_links["2"] = f"{cos_rescale_id}:value"
+    switch_filter.channel_links["1"] = f"{sin_id}:value"
+    switch_filter.channel_links["2"] = f"{cos_id}:value"
 
     low, high = raw_range if raw_range is not None else _DEFAULT_16BIT_RANGE
     range_filter = construct_filter_instance(
@@ -211,7 +204,7 @@ def _position_chain(capability: str, raw_range: tuple[int, int] | None,
     range_filter.channel_links["value_in"] = f"{switch_id}:out"
 
     return PostprocessOutput(
-        filters=(sin_filter, cos_filter, sin_rescale, cos_rescale, switch_filter, range_filter),
+        filters=(sin_filter, cos_filter, switch_filter, range_filter),
         external_ports={capability: (range_id, "value")},
     )
 

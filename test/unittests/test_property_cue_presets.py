@@ -51,7 +51,10 @@ class PresetLoaderTest(unittest.TestCase):
         self.assertIn("Circle", library)
         self.assertTrue(library["Circle"].is_builtin)
         self.assertEqual("position", library["Circle"].applies_for)
-        self.assertEqual(16, len(library["Circle"].kf_requests))
+        # Circle, Figure 8 and Lissajous use the native sin/cos trig filters
+        # in the pan/tilt postprocess chain, so one preset keyframe emits the
+        # value ramp's start / the end — fish fills in the shape.
+        self.assertEqual(2, len(library["Circle"].kf_requests))
         # Sweep + colour-change presets ship alongside Circle.
         for name in ("Pan Sweep", "Tilt Sweep", "Color Change"):
             self.assertIn(name, library, f"built-in preset {name!r} not loaded")
@@ -64,10 +67,10 @@ class PresetLoaderTest(unittest.TestCase):
         self.assertEqual("position", library["Star"].applies_for)
         self.assertEqual(10, len(library["Star"].kf_requests))
         for name, expected_kfs in (
-            ("Figure 8", 16),
+            ("Figure 8", 2),
             ("Diamond", 4),
             ("Square", 4),
-            ("Lissajous", 32),
+            ("Lissajous", 2),
         ):
             self.assertIn(name, library, f"built-in preset {name!r} not loaded")
             self.assertTrue(library[name].is_builtin)
@@ -117,10 +120,14 @@ class PresetEvaluatorTest(unittest.TestCase):
         library = load_preset_library()
         return library["Star"]
 
-    # The Circle preset ships with 16 keyframes per full rotation. ``seconds``
-    # controls one full revolution; with ``seconds=12.8`` each keyframe is
-    # 0.8 s = 32 40-Hz ticks and the expected timesteps are integer multiples
-    # of 32 -- convenient for assertions.
+    # The Circle preset now uses the gimbal-correct floor-projection math:
+    # tilt is HELD CONSTANT at ``tilt_center + atan(size/distance)`` (the
+    # cone half-angle that makes the beam hit the surface at radius ``size``)
+    # while pan ramps linearly through a full 360° over ``seconds``. Both
+    # pan_value and tilt_value drive the direct branch (``curvesel = 0``);
+    # the postprocess sin/cos filters are not used. Previously the preset
+    # drove ``pan = cos(t)``/``tilt = sin(t)`` in angular space, which
+    # projects to a figure-8 on the floor for anything but tiny amplitudes.
     _CIRCLE_HINTS = {
         "seconds": 12.8,
         "size": 1,
@@ -128,53 +135,66 @@ class PresetEvaluatorTest(unittest.TestCase):
         "pan_range_deg": 540,
         "tilt_range_deg": 270,
     }
+    # One tick at 40 Hz matches the 0.025 s drop in the preset JSON.
+    _RESET_TICKS = 1
 
     def test_evaluate_circle(self) -> None:
-        """Verify evaluating the Circle preset yields the expected pan/tilt keyframe stream."""
+        """Verify evaluating Circle emits a 2-keyframe pan ramp + constant-tilt hold."""
+        import math
         preset = self._circle_preset()
         requests = evaluate_preset(
             preset=preset,
             hint_values=self._CIRCLE_HINTS,
             step_start_40hz=0,
-            step_duration_40hz=512,  # one full circle
+            step_duration_40hz=512,  # exactly one cycle at seconds=12.8
             per_child_delay_seconds=0.0,
         )
         pan_value = requests["pan_value"]
         tilt_value = requests["tilt_value"]
-        self.assertEqual(16, len(pan_value))
-        self.assertEqual(
-            [i * 32 for i in range(16)],
-            [req.timestep_40hz for req in pan_value],
-        )
-        # size=1 at distance=10, pan_range=540° → amp_pan = 1*57.2958/(10*540).
-        amp_pan = 1 * 57.2958 / (10 * 540)
-        amp_tilt = 1 * 57.2958 / (10 * 270)
-        # Angle 0: pan = centre + amp, tilt = centre.
-        self.assertAlmostEqual(0.5 + amp_pan, float(pan_value[0].requested_value), places=4)
-        self.assertAlmostEqual(0.5, float(tilt_value[0].requested_value), places=4)
-        # Angle π/2 (i=4): pan centre, tilt centre + amp_tilt.
-        self.assertAlmostEqual(0.5, float(pan_value[4].requested_value), places=4)
-        self.assertAlmostEqual(0.5 + amp_tilt, float(tilt_value[4].requested_value), places=4)
+        self.assertEqual(2, len(pan_value))
+        self.assertEqual(2, len(tilt_value))
+
+        # Pan ramps from pan_center - 180/pan_range to pan_center + 180/pan_range
+        # over the cycle: with pan_center=0.5 and pan_range=540 that's
+        # [0.5 - 1/3, 0.5 + 1/3] = [1/6, 5/6], a full 360° rotation.
+        self.assertEqual(0, pan_value[0].timestep_40hz)
+        self.assertAlmostEqual(0.5 - 180.0 / 540.0, float(pan_value[0].requested_value), places=6)
+        self.assertEqual(512 - self._RESET_TICKS, pan_value[1].timestep_40hz)
+        self.assertAlmostEqual(0.5 + 180.0 / 540.0, float(pan_value[1].requested_value), places=6)
+
+        # Tilt is CONSTANT at tilt_center + atan(size/distance) * 180/π / tilt_range.
+        # size=1, distance=10, tilt_range=270 → atan(0.1) * 180/π / 270
+        # ≈ 5.71° / 270 ≈ 0.02114.
+        expected_tilt = 0.5 + math.degrees(math.atan(1.0 / 10.0)) / 270.0
+        self.assertAlmostEqual(expected_tilt, float(tilt_value[0].requested_value), places=6)
+        self.assertAlmostEqual(expected_tilt, float(tilt_value[1].requested_value), places=6)
+
+        # Curve selectors: direct branch — the postprocess sin/cos is not used.
+        self.assertEqual(0, requests["pan_curvesel"][0].requested_value)
+        self.assertEqual(0, requests["tilt_curvesel"][0].requested_value)
 
     def test_evaluate_truncates(self) -> None:
         """Verify evaluating truncates the keyframe stream when the step duration ends mid-pattern."""
         preset = self._circle_preset()
-        # 100 ticks = 2.5 s = four full keyframes at 0, 32, 64, 96.
+        # Step is 2 s < preset's 12.8 s; the first keyframe (ramp start) fits,
+        # the ramp-end keyframe at 12.775 s would land past the step boundary
+        # so the loop stops after the first emission.
         requests = evaluate_preset(
             preset=preset,
             hint_values=self._CIRCLE_HINTS,
             step_start_40hz=0,
-            step_duration_40hz=100,
+            step_duration_40hz=80,
             per_child_delay_seconds=0.0,
         )
         pan_value = requests["pan_value"]
-        self.assertEqual(4, len(pan_value))
-        self.assertEqual([0, 32, 64, 96], [req.timestep_40hz for req in pan_value])
+        self.assertEqual(1, len(pan_value))
+        self.assertEqual(0, pan_value[0].timestep_40hz)
 
     def test_evaluate_repeats(self) -> None:
         """Verify evaluating repeats the preset keyframe stream across multiple rotations."""
         preset = self._circle_preset()
-        # 1024 ticks = 25.6 s = two full rotations → 32 keyframes.
+        # 1024 ticks = 25.6 s = two full rotations → four keyframes
+        # (ramp start / end per cycle).
         requests = evaluate_preset(
             preset=preset,
             hint_values=self._CIRCLE_HINTS,
@@ -183,46 +203,20 @@ class PresetEvaluatorTest(unittest.TestCase):
             per_child_delay_seconds=0.0,
         )
         pan_value = requests["pan_value"]
-        self.assertEqual(32, len(pan_value))
-        self.assertEqual(0, pan_value[0].timestep_40hz)
-        self.assertEqual(31 * 32, pan_value[-1].timestep_40hz)
-
-    def test_circle_clamps_oversized_projection(self) -> None:
-        """A circle larger than the fixture's range gets clamped to half-range.
-
-        Requesting a huge circle (``size=1000`` at ``distance=10``) would need
-        more pan/tilt travel than the fixture physically has. The preset uses
-        ``min(size*57.3/distance, pan_range/2, tilt_range/2)`` so both axes
-        clamp to the tighter axis' half-range (tilt = 135°), keeping the shape
-        a true circle rather than letting one axis hit the hard stop.
-        """
-        preset = self._circle_preset()
-        hints = dict(self._CIRCLE_HINTS)
-        hints["size"] = 1000
-        requests = evaluate_preset(
-            preset=preset,
-            hint_values=hints,
-            step_start_40hz=0,
-            step_duration_40hz=512,
-            per_child_delay_seconds=0.0,
+        self.assertEqual(4, len(pan_value))
+        self.assertEqual(
+            [0, 512 - self._RESET_TICKS, 512, 1024 - self._RESET_TICKS],
+            [req.timestep_40hz for req in pan_value],
         )
-        pan_value = requests["pan_value"]
-        tilt_value = requests["tilt_value"]
-        # Clamped angular half-amplitude = tilt_range/2 = 135°. On tilt that's
-        # 0.5 of the DMX range; on pan (540°) it's 135/540 = 0.25.
-        self.assertAlmostEqual(0.5 + 0.25, float(pan_value[0].requested_value), places=4)
-        self.assertAlmostEqual(0.5, float(tilt_value[0].requested_value), places=4)
-        # Quarter-turn: pan centred, tilt fully extended (0.5 + 0.5 = 1.0).
-        self.assertAlmostEqual(0.5, float(pan_value[4].requested_value), places=4)
-        self.assertAlmostEqual(1.0, float(tilt_value[4].requested_value), places=4)
 
     def test_evaluate_circle_with_offset_center(self) -> None:
-        """Verify pan_center / tilt_center hints shift the circle away from the fixture's mechanical centre.
+        """Verify pan_center / tilt_center hints shift the DMX ramp and the tilt hold.
 
-        Lets the user project the circle onto a ceiling (``tilt_center = 1.0``)
-        or an opposite wall (``pan_center = 0.0 / 1.0``) without needing a
-        separate preset per target surface.
+        With pan_center = 0.3 the pan ramp now runs from ``0.3 - 180/540`` to
+        ``0.3 + 180/540``; with tilt_center = 0.7 the tilt hold moves up by
+        0.2 relative to the default centre.
         """
+        import math
         preset = self._circle_preset()
         hints = dict(self._CIRCLE_HINTS)
         hints["pan_center"] = 0.3
@@ -234,16 +228,13 @@ class PresetEvaluatorTest(unittest.TestCase):
             step_duration_40hz=512,
             per_child_delay_seconds=0.0,
         )
-        pan_value = requests["pan_value"]
-        tilt_value = requests["tilt_value"]
-        amp_pan = 1 * 57.2958 / (10 * 540)
-        amp_tilt = 1 * 57.2958 / (10 * 270)
-        # Angle 0: pan = pan_center + amp, tilt = tilt_center.
-        self.assertAlmostEqual(0.3 + amp_pan, float(pan_value[0].requested_value), places=4)
-        self.assertAlmostEqual(0.7, float(tilt_value[0].requested_value), places=4)
-        # Angle π/2 (i=4): pan = pan_center, tilt = tilt_center + amp_tilt.
-        self.assertAlmostEqual(0.3, float(pan_value[4].requested_value), places=4)
-        self.assertAlmostEqual(0.7 + amp_tilt, float(tilt_value[4].requested_value), places=4)
+        self.assertAlmostEqual(0.3 - 180.0 / 540.0,
+                               float(requests["pan_value"][0].requested_value), places=6)
+        self.assertAlmostEqual(0.3 + 180.0 / 540.0,
+                               float(requests["pan_value"][1].requested_value), places=6)
+        expected_tilt = 0.7 + math.degrees(math.atan(1.0 / 10.0)) / 270.0
+        self.assertAlmostEqual(expected_tilt,
+                               float(requests["tilt_value"][0].requested_value), places=6)
 
     # The Star preset ships with 10 keyframes (5 outer tips alternating with
     # 5 inner valleys). Reuse the Circle timing trick: ``seconds=10`` with a
@@ -368,7 +359,13 @@ class NewShapePresetsEvaluateTest(unittest.TestCase):
         return library[name]
 
     def test_evaluate_figure_8_produces_expected_keyframes(self) -> None:
-        """Verify the Figure 8 preset renders 16 keyframes crossing through the centre."""
+        """Verify Figure 8 emits the time-ramp pair with double-frequency tilt and sin curvesel.
+
+        The native ``TrigonometricSin`` filter traces ``sin(360·v deg)`` on
+        pan and ``sin(720·v deg)`` on tilt — that's the Gerono lemniscate /
+        ∞ — so the preset only has to send the value ramp and the two
+        frequencies (in degrees, matching fish's trig-filter convention).
+        """
         preset = self._preset("Figure 8")
         requests = evaluate_preset(
             preset=preset,
@@ -379,14 +376,15 @@ class NewShapePresetsEvaluateTest(unittest.TestCase):
         )
         pan_value = requests["pan_value"]
         tilt_value = requests["tilt_value"]
-        self.assertEqual(16, len(pan_value))
-        self.assertEqual(16, len(tilt_value))
-        # Keyframe 0 is the crossing point: both axes sit at centre.
-        self.assertAlmostEqual(0.5, float(pan_value[0].requested_value), places=4)
-        self.assertAlmostEqual(0.5, float(tilt_value[0].requested_value), places=4)
-        # Keyframe 8 is the second crossing (other half of the 8): also centre.
-        self.assertAlmostEqual(0.5, float(pan_value[8].requested_value), places=4)
-        self.assertAlmostEqual(0.5, float(tilt_value[8].requested_value), places=4)
+        self.assertEqual(2, len(pan_value))
+        self.assertEqual(2, len(tilt_value))
+        self.assertAlmostEqual(0.0, float(pan_value[0].requested_value), places=6)
+        self.assertAlmostEqual(1.0, float(pan_value[1].requested_value), places=6)
+        # Both axes trace sin — pan at base frequency, tilt at double.
+        self.assertEqual(1, requests["pan_curvesel"][0].requested_value)
+        self.assertEqual(1, requests["tilt_curvesel"][0].requested_value)
+        self.assertAlmostEqual(360.0, float(requests["pan_factor_inner"][0].requested_value), places=6)
+        self.assertAlmostEqual(720.0, float(requests["tilt_factor_inner"][0].requested_value), places=6)
 
     def test_evaluate_diamond_produces_four_vertices(self) -> None:
         """Verify the Diamond preset lands on top/right/bottom/left vertices in order."""
@@ -443,12 +441,15 @@ class NewShapePresetsEvaluateTest(unittest.TestCase):
             self.assertAlmostEqual(expected_pan, float(pan_value[i].requested_value), places=4)
             self.assertAlmostEqual(expected_tilt, float(tilt_value[i].requested_value), places=4)
 
-    def test_evaluate_lissajous_uses_sin_filter_and_pi_global(self) -> None:
-        """Verify the Lissajous preset renders through the new sin filter / pi global.
+    def test_evaluate_lissajous_drives_trig_filter_params(self) -> None:
+        """Verify Lissajous emits the time-ramp pair with freq_x / freq_y / phase on the trig channels.
 
-        Also checks the characteristic signatures of a 3:2 Lissajous with 90°
-        phase: the pan starts at the right edge (sin(π/2)=1) and the tilt
-        starts at the centre (sin(0)=0).
+        Fish's ``TrigonometricSin`` interprets ``(v + phase) · factor_inner``
+        as an angle in degrees, so the preset splits the user's freq_x /
+        freq_y / phase_deg hints across ``pan_factor_inner`` (= 360·freq_x),
+        ``tilt_factor_inner`` (= 360·freq_y) and ``pan_phase`` (=
+        phase_deg / (360·freq_x)). The trig filter then evaluates
+        ``sin(360·freq_x·v + phase_deg)`` on pan.
         """
         preset = self._preset("Lissajous")
         hints = {
@@ -466,14 +467,19 @@ class NewShapePresetsEvaluateTest(unittest.TestCase):
         )
         pan_value = requests["pan_value"]
         tilt_value = requests["tilt_value"]
-        self.assertEqual(32, len(pan_value))
-        self.assertEqual(32, len(tilt_value))
-        amp_pan = 1 * 57.2958 / (10 * 540)
-        amp_tilt = 1 * 57.2958 / (10 * 270)
-        # Keyframe 0: pan = sin(0 + π/2) = 1 -> pan_center + amp_pan.
-        #             tilt = sin(0) = 0 -> tilt_center.
-        self.assertAlmostEqual(0.5 + amp_pan, float(pan_value[0].requested_value), places=4)
-        self.assertAlmostEqual(0.5, float(tilt_value[0].requested_value), places=4)
+        self.assertEqual(2, len(pan_value))
+        self.assertEqual(2, len(tilt_value))
+        self.assertAlmostEqual(0.0, float(pan_value[0].requested_value), places=6)
+        self.assertAlmostEqual(1.0, float(pan_value[1].requested_value), places=6)
+        self.assertEqual(1, requests["pan_curvesel"][0].requested_value)
+        self.assertEqual(1, requests["tilt_curvesel"][0].requested_value)
+        self.assertAlmostEqual(360.0 * 3, float(requests["pan_factor_inner"][0].requested_value), places=6)
+        self.assertAlmostEqual(360.0 * 2, float(requests["tilt_factor_inner"][0].requested_value), places=6)
+        # The trig filter applies factor_inner to (v + phase), so the phase
+        # hint shrinks by 1/(360·freq_x) to express a pure degree offset on
+        # the sine itself. phase_deg=90, freq_x=3 → 90/(360·3) = 1/12.
+        self.assertAlmostEqual(1.0 / 12.0, float(requests["pan_phase"][0].requested_value), places=6)
+        self.assertAlmostEqual(0.0, float(requests["tilt_phase"][0].requested_value), places=6)
 
 
 class JinjaMathExtendedFiltersTest(unittest.TestCase):

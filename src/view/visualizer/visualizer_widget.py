@@ -7,7 +7,9 @@ single QSplitter and relays signals between them.
 
 from __future__ import annotations
 
+import datetime as dt
 from logging import getLogger
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, override
 
 from PySide6 import QtCore, QtWidgets
@@ -244,6 +246,7 @@ class StageVisualizerWidget(QtWidgets.QSplitter):
         self._editor_widget.group_requested.connect(self._on_group_requested)
         self._editor_widget.remove_group_requested.connect(self._on_remove_group)
         self._editor_widget.dmx_toggled.connect(self._on_dmx_toggled)
+        self._editor_widget.screenshot_requested.connect(self._on_screenshot_requested)
 
         # 3D viewport -> mediator
         self._gl_widget.fixture_clicked.connect(self._on_fixture_clicked)
@@ -787,6 +790,34 @@ class StageVisualizerWidget(QtWidgets.QSplitter):
     def _on_dmx_toggled(self, _enabled: bool) -> None:
         """React to the DMX Live checkbox; visibility decides whether we actually poll."""
         self._update_dmx_polling()
+
+    def _on_screenshot_requested(self) -> None:
+        """Save the current 3D viewport as a PNG in the user's pictures directory.
+
+        Filename is ``missiondmx_visualizer_%Y-%m-%d_%H-%M-%S-%f.png``. Uses
+        ``QOpenGLWidget.grabFramebuffer`` for a crisp capture of exactly the
+        OpenGL render (window chrome and the editor panel are excluded).
+        Falls back to the home directory if ``QStandardPaths.PicturesLocation``
+        reports an empty path on this system.
+        """
+        image = self._gl_widget.grabFramebuffer()
+        if image.isNull():
+            logger.warning("Screenshot aborted: QOpenGLWidget framebuffer grab returned a null image.")
+            return
+        pictures_dir = QtCore.QStandardPaths.writableLocation(
+            QtCore.QStandardPaths.StandardLocation.PicturesLocation,
+        )
+        target_dir = Path(pictures_dir) if pictures_dir else Path.home()
+        target_dir.mkdir(parents=True, exist_ok=True)
+        # Use a timezone-aware local-time timestamp: users expect the filename
+        # to match the wall clock on their machine, not UTC, and ruff DTZ005
+        # requires an explicit tz.
+        timestamp = dt.datetime.now(tz=dt.UTC).astimezone().strftime("%Y-%m-%d_%H-%M-%S-%f")
+        target_path = target_dir / f"missiondmx_visualizer_{timestamp}.png"
+        if not image.save(str(target_path), "PNG"):
+            logger.warning("Screenshot save failed: %s", target_path)
+            return
+        logger.info("Screenshot saved: %s", target_path)
 
     def _update_dmx_polling(self) -> None:
         """Poll Fish for DMX frames only while live mode is on AND the visualizer is visible."""

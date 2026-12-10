@@ -60,11 +60,21 @@ def _cos(value: float | str) -> float:
     return math.cos(float(value))
 
 
+def _atan(value: float | str) -> float:
+    """Return the arctangent of ``value`` in radians.
+
+    Needed by the floor-projection ``Circle`` preset (``atan(size/distance)``
+    picks the tilt angle that makes the fixture's beam trace a circle on a
+    flat surface instead of the small-angle approximation's near-circle).
+    """
+    return math.atan(float(value))
+
+
 def get_math_enabled_jinja_env() -> Environment:
     """Return a Jinja environment with math filters and the ``pi`` global.
 
     Integer filters: ``add``, ``sub``, ``mul``, ``div``, ``mod``.
-    Float trig filters: ``sin``, ``cos`` (argument in radians).
+    Float trig filters: ``sin``, ``cos``, ``atan`` (arguments in radians).
     Globals: ``pi``.
     """
     env = Environment(undefined=StrictUndefined)  # noqa: S701 the editor is not a web page.
@@ -75,5 +85,6 @@ def get_math_enabled_jinja_env() -> Environment:
     env.filters["mod"] = _mod
     env.filters["sin"] = _sin
     env.filters["cos"] = _cos
+    env.filters["atan"] = _atan
     env.globals["pi"] = math.pi
     return env

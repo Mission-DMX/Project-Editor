@@ -60,15 +60,18 @@ class PanStrategyTest(unittest.TestCase):
         return build_postprocess_chain("pan", _ctx(pan_range=pan_range))
 
     def test_pan_strategy_wires_chain(self) -> None:
-        """Verify the pan strategy wires sin/cos/rescale/switch/range filters correctly.
+        """Verify the pan strategy wires sin/cos/switch/range filters correctly.
 
-        Two additional ``FLOAT_TO_FLOAT_RANGE`` adapters remap the trig
-        outputs from [-1, 1] to [0, 1] so the switch sees a consistent
-        range across all three branches. The chain has six filters
-        (sin, cos, sin_to_01, cos_to_01, switch, range).
+        The chain has four filters (sin, cos, switch, range). The sin/cos
+        filters have their full ``value_in``/``factor_inner``/``factor_outer``/
+        ``phase``/``offset`` quartet wired to the matching cue-filter raw
+        channels, so a preset can shape the sine wave's frequency,
+        amplitude, phase and DC offset per step and the postprocess chain
+        produces the DMX output directly in the [0, 1] normalised range
+        without an intermediate rescale.
         """
         out = self._build()
-        self.assertEqual(6, len(out.filters))
+        self.assertEqual(4, len(out.filters))
         by_type: dict[int, list[Filter]] = {}
         for f in out.filters:
             by_type.setdefault(int(f.filter_type), []).append(f)
@@ -76,31 +79,26 @@ class PanStrategyTest(unittest.TestCase):
         self.assertEqual(1, len(by_type.get(int(FilterTypeEnumeration.FILTER_TRIGONOMETRICS_COSIN), [])))
         self.assertEqual(1, len(by_type.get(int(FilterTypeEnumeration.FILTER_SWITCH_FLOAT), [])))
         self.assertEqual(1, len(by_type.get(int(FilterTypeEnumeration.FILTER_ADAPTER_FLOAT_TO_16BIT_RANGE), [])))
-        self.assertEqual(2, len(by_type.get(int(FilterTypeEnumeration.FILTER_ADAPTER_FLOAT_TO_FLOAT_RANGE), [])),
-                         "expected two [-1,1]->[0,1] trig rescalers")
+        self.assertEqual(0, len(by_type.get(int(FilterTypeEnumeration.FILTER_ADAPTER_FLOAT_TO_FLOAT_RANGE), [])),
+                         "the rescale shims are no longer needed once factor_outer / offset "
+                         "shape the trig output into the [0, 1] range directly")
 
         sin_f = by_type[int(FilterTypeEnumeration.FILTER_TRIGONOMETRICS_SIN)][0]
         cos_f = by_type[int(FilterTypeEnumeration.FILTER_TRIGONOMETRICS_COSIN)][0]
         switch_f = by_type[int(FilterTypeEnumeration.FILTER_SWITCH_FLOAT)][0]
         range_f = by_type[int(FilterTypeEnumeration.FILTER_ADAPTER_FLOAT_TO_16BIT_RANGE)][0]
-        rescales = by_type[int(FilterTypeEnumeration.FILTER_ADAPTER_FLOAT_TO_FLOAT_RANGE)]
 
-        self.assertEqual("cuef:MH1__pan_value", sin_f.channel_links["value_in"])
-        self.assertEqual("cuef:MH1__pan_value", cos_f.channel_links["value_in"])
-
-        # Both rescalers remap [-1, 1] -> [0, 1].
-        for r in rescales:
-            self.assertEqual("-1.0", r.filter_configurations["lower_bound_in"])
-            self.assertEqual("1.0", r.filter_configurations["upper_bound_in"])
-            self.assertEqual("0.0", r.filter_configurations["lower_bound_out"])
-            self.assertEqual("1.0", r.filter_configurations["upper_bound_out"])
-        sin_rescale = next(r for r in rescales if r.channel_links["value_in"] == f"{sin_f.filter_id}:value")
-        cos_rescale = next(r for r in rescales if r.channel_links["value_in"] == f"{cos_f.filter_id}:value")
+        for trig in (sin_f, cos_f):
+            self.assertEqual("cuef:MH1__pan_value", trig.channel_links["value_in"])
+            self.assertEqual("cuef:MH1__pan_factor_inner", trig.channel_links["factor_inner"])
+            self.assertEqual("cuef:MH1__pan_factor_outer", trig.channel_links["factor_outer"])
+            self.assertEqual("cuef:MH1__pan_phase", trig.channel_links["phase"])
+            self.assertEqual("cuef:MH1__pan_offset", trig.channel_links["offset"])
 
         self.assertEqual("cuef:MH1__pan_curvesel", switch_f.channel_links["select"])
         self.assertEqual("cuef:MH1__pan_value", switch_f.channel_links["0"])
-        self.assertEqual(f"{sin_rescale.filter_id}:value", switch_f.channel_links["1"])
-        self.assertEqual(f"{cos_rescale.filter_id}:value", switch_f.channel_links["2"])
+        self.assertEqual(f"{sin_f.filter_id}:value", switch_f.channel_links["1"])
+        self.assertEqual(f"{cos_f.filter_id}:value", switch_f.channel_links["2"])
 
         self.assertEqual(f"{switch_f.filter_id}:out", range_f.channel_links["value_in"])
 

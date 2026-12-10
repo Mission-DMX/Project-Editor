@@ -90,10 +90,18 @@ REGISTRY: tuple[PropertyEntry, ...] = (
         label="Position",
         capability=EnabledCapability.POSITION,
         property_class=PositionProperty,
-        preset_channels=("pan_value", "pan_curvesel", "tilt_value", "tilt_curvesel"),
+        preset_channels=(
+            "pan_value", "pan_curvesel",
+            "pan_factor_inner", "pan_factor_outer", "pan_phase", "pan_offset",
+            "tilt_value", "tilt_curvesel",
+            "tilt_factor_inner", "tilt_factor_outer", "tilt_phase", "tilt_offset",
+        ),
         step_tree_column="Position",
         within_property_channel_order=(
-            "pan", "pan_value", "pan_curvesel", "tilt", "tilt_value", "tilt_curvesel",
+            "pan", "pan_value", "pan_curvesel",
+            "pan_factor_inner", "pan_factor_outer", "pan_phase", "pan_offset",
+            "tilt", "tilt_value", "tilt_curvesel",
+            "tilt_factor_inner", "tilt_factor_outer", "tilt_phase", "tilt_offset",
         ),
     ),
     PropertyEntry(
