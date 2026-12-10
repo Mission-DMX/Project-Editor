@@ -71,6 +71,7 @@ class PresetLoaderTest(unittest.TestCase):
             ("Diamond", 4),
             ("Square", 4),
             ("Lissajous", 2),
+            ("Circle Wall", 2),
         ):
             self.assertIn(name, library, f"built-in preset {name!r} not loaded")
             self.assertTrue(library[name].is_builtin)
@@ -120,14 +121,14 @@ class PresetEvaluatorTest(unittest.TestCase):
         library = load_preset_library()
         return library["Star"]
 
-    # The Circle preset now uses the gimbal-correct floor-projection math:
+    # The Circle preset uses the gimbal-correct floor-projection math:
     # tilt is HELD CONSTANT at ``tilt_center + atan(size/distance)`` (the
     # cone half-angle that makes the beam hit the surface at radius ``size``)
     # while pan ramps linearly through a full 360° over ``seconds``. Both
     # pan_value and tilt_value drive the direct branch (``curvesel = 0``);
-    # the postprocess sin/cos filters are not used. Previously the preset
-    # drove ``pan = cos(t)``/``tilt = sin(t)`` in angular space, which
-    # projects to a figure-8 on the floor for anything but tiny amplitudes.
+    # the postprocess sin/cos filters are not used. The alternative
+    # cos/sin-in-angle-space approach lives in the ``Circle Wall`` preset
+    # (``NewShapePresetsEvaluateTest.test_evaluate_circle_wall_...``).
     _CIRCLE_HINTS = {
         "seconds": 12.8,
         "size": 1,
@@ -481,9 +482,50 @@ class NewShapePresetsEvaluateTest(unittest.TestCase):
         self.assertAlmostEqual(1.0 / 12.0, float(requests["pan_phase"][0].requested_value), places=6)
         self.assertAlmostEqual(0.0, float(requests["tilt_phase"][0].requested_value), places=6)
 
+    def test_evaluate_circle_wall_drives_trig_filter_params(self) -> None:
+        """Verify Circle Wall emits a 2-keyframe ramp + cos/sin trig config.
+
+        Circle Wall uses the postprocess trig filters to produce a cos/sin
+        pair in angle space, which projects to a circle on a surface
+        perpendicular to the beam's rest direction. pan uses COS
+        (``curvesel = 2``), tilt uses SIN (``curvesel = 1``), both on a
+        ``value`` ramp from 0 → 1 over ``seconds``. factor_inner = 360 deg
+        makes the ramp cover one full sine period; factor_outer is the
+        clamped angular amplitude / axis range; offset is the center hint.
+        """
+        preset = self._preset("Circle Wall")
+        requests = evaluate_preset(
+            preset=preset,
+            hint_values=self._SHAPE_HINTS,
+            step_start_40hz=0,
+            step_duration_40hz=400,
+            per_child_delay_seconds=0.0,
+        )
+        pan_value = requests["pan_value"]
+        tilt_value = requests["tilt_value"]
+        self.assertEqual(2, len(pan_value))
+        self.assertEqual(2, len(tilt_value))
+        self.assertAlmostEqual(0.0, float(pan_value[0].requested_value), places=6)
+        self.assertAlmostEqual(1.0, float(pan_value[1].requested_value), places=6)
+        self.assertAlmostEqual(0.0, float(tilt_value[0].requested_value), places=6)
+        self.assertAlmostEqual(1.0, float(tilt_value[1].requested_value), places=6)
+        # Pan on COS, tilt on SIN.
+        self.assertEqual(2, requests["pan_curvesel"][0].requested_value)
+        self.assertEqual(1, requests["tilt_curvesel"][0].requested_value)
+        # Trig amplitudes: size=1, distance=10, pan_range=540, tilt_range=270 →
+        # amp_pan = 1·57.2958/(10·540), amp_tilt = 1·57.2958/(10·270).
+        amp_pan = 1 * 57.2958 / (10 * 540)
+        amp_tilt = 1 * 57.2958 / (10 * 270)
+        self.assertAlmostEqual(amp_pan, float(requests["pan_factor_outer"][0].requested_value), places=6)
+        self.assertAlmostEqual(amp_tilt, float(requests["tilt_factor_outer"][0].requested_value), places=6)
+        self.assertAlmostEqual(360.0, float(requests["pan_factor_inner"][0].requested_value), places=6)
+        self.assertAlmostEqual(360.0, float(requests["tilt_factor_inner"][0].requested_value), places=6)
+        self.assertAlmostEqual(0.5, float(requests["pan_offset"][0].requested_value), places=6)
+        self.assertAlmostEqual(0.5, float(requests["tilt_offset"][0].requested_value), places=6)
+
 
 class JinjaMathExtendedFiltersTest(unittest.TestCase):
-    """The shared Jinja env must expose ``sin`` / ``cos`` filters and the ``pi`` global."""
+    """The shared Jinja env must expose ``sin`` / ``cos`` / ``atan`` filters and the ``pi`` global."""
 
     def test_sin_cos_filters_and_pi_global(self) -> None:
         """Verify ``(pi / 2) | sin`` renders to 1.0 and ``pi | cos`` renders to -1.0."""
@@ -494,6 +536,15 @@ class JinjaMathExtendedFiltersTest(unittest.TestCase):
         self.assertAlmostEqual(-1.0, float(env.from_string("{{ pi | cos }}").render()), places=6)
         self.assertAlmostEqual(0.0, float(env.from_string("{{ 0 | sin }}").render()), places=6)
         self.assertAlmostEqual(1.0, float(env.from_string("{{ 0 | cos }}").render()), places=6)
+
+    def test_atan_filter(self) -> None:
+        """Verify ``1 | atan`` renders to π/4 so the Floor Circle preset's cone-angle math works."""
+        import math
+        from controller.utils.jinja_math import get_math_enabled_jinja_env
+
+        env = get_math_enabled_jinja_env()
+        self.assertAlmostEqual(math.pi / 4.0, float(env.from_string("{{ 1 | atan }}").render()), places=6)
+        self.assertAlmostEqual(0.0, float(env.from_string("{{ 0 | atan }}").render()), places=6)
 
 
 class PresetLibraryCacheTest(unittest.TestCase):
