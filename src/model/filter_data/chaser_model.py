@@ -24,7 +24,7 @@ class ChaserLayer:
         self,
         type_description: str,
         variant_template: list[list[str]],
-        parameter_template: list[tuple[str, ParameterType, str]],
+        parameter_template: list[tuple[str, ParameterType, str, bool]],
         parameter_data: list[str],
     ) -> None:
         """Initialize the chaser layer.
@@ -33,7 +33,8 @@ class ChaserLayer:
             type_description: The type prefix of the chaser layer.
             variant_template: If the type contains variants, each variant should be an entry in the list containing the
             choices.
-            parameter_template: Each parameter represented by its name, its type and help text.
+            parameter_template: Each parameter represented by its name, its type, help text and a UI-only flag that
+                hints the view to render the value as a formatted time (value is still stored as int ms).
             parameter_data: The data of the parameters.
 
         """
@@ -41,7 +42,7 @@ class ChaserLayer:
         self.variant_data: list[str] = type_description.split("__")
         self.layer_identifier = self.variant_data[0]
         self.variant_data.pop(0)
-        self.parameter_templates: list[tuple[str, ParameterType, str]] = parameter_template
+        self.parameter_templates: list[tuple[str, ParameterType, str, bool]] = parameter_template
         self.parameter_data: list[str | ColorHSI | int] = []
         non_link_chars = [",", ".", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
         for i, parameter in enumerate(parameter_data):
@@ -88,14 +89,14 @@ def construct_chaser_layer(identifier: str, parameter_data: list[str]) -> Chaser
 
     """
     if identifier == "plain_color":
-        layer = ChaserLayer(identifier, [], [("Color", ParameterType.COLOR, "")], parameter_data)
+        layer = ChaserLayer(identifier, [], [("Color", ParameterType.COLOR, "", False)], parameter_data)
     elif identifier == "rainbow":
         layer = ChaserLayer(
             identifier,
             [],
             [
-                ("Start Color", ParameterType.COLOR, ""),
-                ("End Color", ParameterType.COLOR, ""),
+                ("Start Color", ParameterType.COLOR, "", False),
+                ("End Color", ParameterType.COLOR, "", False),
                 (
                     "Number of Segments",
                     ParameterType.NUMBER_ABSOLUTE,
@@ -103,6 +104,7 @@ def construct_chaser_layer(identifier: str, parameter_data: list[str]) -> Chaser
                         "Divides the pixel map into the specified number of segments and applies the effect on each "
                         "layer individually."
                     ),
+                    False,
                 ),
             ],
             parameter_data,
@@ -112,18 +114,20 @@ def construct_chaser_layer(identifier: str, parameter_data: list[str]) -> Chaser
             identifier,
             [],
             [
-                ("Number of Sprinkles", ParameterType.NUMBER_ABSOLUTE, ""),
-                ("Sprinkle Size", ParameterType.NUMBER_ABSOLUTE, ""),
-                ("Update rate [ms]", ParameterType.NUMBER_ABSOLUTE, "0 = No Updates"),
+                ("Number of Sprinkles", ParameterType.NUMBER_ABSOLUTE, "", False),
+                ("Sprinkle Size", ParameterType.NUMBER_ABSOLUTE, "", False),
+                ("Update rate [ms]", ParameterType.NUMBER_ABSOLUTE, "0 = No Updates", True),
                 (
                     "No dot value",
                     ParameterType.NUMBER_ABSOLUTE,
                     "The value the mask should obtain if there is no something at the given index",
+                    False,
                 ),
                 (
                     "dot value",
                     ParameterType.NUMBER_ABSOLUTE,
                     "The value the mask should obtain if there is a something at the given index",
+                    False,
                 ),
             ],
             parameter_data,
@@ -137,10 +141,11 @@ def construct_chaser_layer(identifier: str, parameter_data: list[str]) -> Chaser
                     "cutoff-start",
                     ParameterType.NUMBER_ABSOLUTE,
                     "Where in the mask should the cutoff start?",
+                    False,
                 ),
-                ("cutoff-end", ParameterType.NUMBER_ABSOLUTE, "Where in the mask should the cutoff end?"),
-                ("mask-start-value", ParameterType.NUMBER_ABSOLUTE, "The beginning value of the mask."),
-                ("mask-end-value", ParameterType.NUMBER_ABSOLUTE, "The end value of the mask."),
+                ("cutoff-end", ParameterType.NUMBER_ABSOLUTE, "Where in the mask should the cutoff end?", False),
+                ("mask-start-value", ParameterType.NUMBER_ABSOLUTE, "The beginning value of the mask.", False),
+                ("mask-end-value", ParameterType.NUMBER_ABSOLUTE, "The end value of the mask.", False),
             ],
             parameter_data,
         )
@@ -148,46 +153,52 @@ def construct_chaser_layer(identifier: str, parameter_data: list[str]) -> Chaser
         layer = ChaserLayer(
             identifier,
             [],
-            [("Mask value", ParameterType.NUMBER_ABSOLUTE, "The value to set on all mask entries.")],
+            [("Mask value", ParameterType.NUMBER_ABSOLUTE, "The value to set on all mask entries.", False)],
             parameter_data,
         )
     elif identifier == "mask_shift" or identifier == "color_shift":
-        layer = ChaserLayer(identifier, [], [("Shift period [ms]", ParameterType.NUMBER_ABSOLUTE, "")], parameter_data)
+        layer = ChaserLayer(
+            identifier, [], [("Shift period [ms]", ParameterType.NUMBER_ABSOLUTE, "", True)], parameter_data,
+        )
     elif identifier.startswith("trig"):
         layer = ChaserLayer(
             identifier,
             [["sin", "cos", "tan"]],
             [
-                ("Lowest value", ParameterType.NUMBER_ABSOLUTE, ""),
-                ("Highest value", ParameterType.NUMBER_ABSOLUTE, ""),
-                ("Phase", ParameterType.NUMBER_PERCENTAGE, ""),
+                ("Lowest value", ParameterType.NUMBER_ABSOLUTE, "", False),
+                ("Highest value", ParameterType.NUMBER_ABSOLUTE, "", False),
+                ("Phase", ParameterType.NUMBER_PERCENTAGE, "", False),
                 (
                     "Frequency",
                     ParameterType.NUMBER_PERCENTAGE,
                     "1 period over whole mask → up to 1 period per entry",
+                    False,
                 ),
             ],
             parameter_data,
         )
     elif identifier == "strobe":
         layer = ChaserLayer(
-            identifier, [], [("BPM", ParameterType.NUMBER_ABSOLUTE, "How Fast should it strobe?")], parameter_data
+            identifier, [], [("BPM", ParameterType.NUMBER_ABSOLUTE, "How Fast should it strobe?", False)],
+            parameter_data,
         )
     elif identifier.startswith("maskmod"):
         layer = ChaserLayer(
             identifier,
             [["add", "sub", "mul", "div"]],
             [
-                ("Modifier value", ParameterType.NUMBER_ABSOLUTE, "The value to modify the mask with"),
+                ("Modifier value", ParameterType.NUMBER_ABSOLUTE, "The value to modify the mask with", False),
                 (
                     "Start Position",
                     ParameterType.NUMBER_PERCENTAGE,
                     "The position in the mask, where the modification should start.",
+                    False,
                 ),
                 (
                     "End Position",
                     ParameterType.NUMBER_PERCENTAGE,
                     "The position in the mask, where the modification should end.",
+                    False,
                 ),
             ],
             parameter_data,
@@ -197,8 +208,8 @@ def construct_chaser_layer(identifier: str, parameter_data: list[str]) -> Chaser
             identifier,
             [["rev", "fwd"]],
             [
-                ("Update speed [ms]", ParameterType.NUMBER_ABSOLUTE, ""),
-                ("Target mask value", ParameterType.NUMBER_ABSOLUTE, ""),
+                ("Update speed [ms]", ParameterType.NUMBER_ABSOLUTE, "", True),
+                ("Target mask value", ParameterType.NUMBER_ABSOLUTE, "", False),
             ],
             parameter_data,
         )
@@ -207,8 +218,8 @@ def construct_chaser_layer(identifier: str, parameter_data: list[str]) -> Chaser
             identifier,
             [],
             [
-                ("Color A", ParameterType.COLOR, ""),
-                ("Color B", ParameterType.COLOR, ""),
+                ("Color A", ParameterType.COLOR, "", False),
+                ("Color B", ParameterType.COLOR, "", False),
             ],
             parameter_data,
         )
@@ -216,14 +227,14 @@ def construct_chaser_layer(identifier: str, parameter_data: list[str]) -> Chaser
         layer = ChaserLayer(
             identifier,
             [["r", "g", "b", "h", "s", "i"]],
-            [("Target Value", ParameterType.NUMBER_PERCENTAGE, "")],
+            [("Target Value", ParameterType.NUMBER_PERCENTAGE, "", False)],
             parameter_data,
         )
     elif identifier.startswith("color_chancalc"):
         layer = ChaserLayer(
             identifier,
             [["r", "g", "b", "h", "s", "i"], ["add", "sub", "mul", "div"]],
-            [("Operand", ParameterType.NUMBER_PERCENTAGE, "")],
+            [("Operand", ParameterType.NUMBER_PERCENTAGE, "", False)],
             parameter_data,
         )
     elif identifier == "random_color":
@@ -231,21 +242,23 @@ def construct_chaser_layer(identifier: str, parameter_data: list[str]) -> Chaser
             identifier,
             [],
             [
-                ("Number of colors", ParameterType.NUMBER_ABSOLUTE, ""),
-                ("Update interval [ms]", ParameterType.NUMBER_ABSOLUTE, ""),
+                ("Number of colors", ParameterType.NUMBER_ABSOLUTE, "", False),
+                ("Update interval [ms]", ParameterType.NUMBER_ABSOLUTE, "", True),
             ],
             parameter_data,
         )
     elif identifier == "gaussian_blur":
-        layer = ChaserLayer(identifier, [], [("Filter size", ParameterType.NUMBER_PERCENTAGE, "")], parameter_data)
+        layer = ChaserLayer(
+            identifier, [], [("Filter size", ParameterType.NUMBER_PERCENTAGE, "", False)], parameter_data,
+        )
     elif identifier == "gaussian_curve_on_mask":
         layer = ChaserLayer(
             identifier,
             [],
             [
-                ("Center position", ParameterType.NUMBER_PERCENTAGE, ""),
-                ("Width", ParameterType.NUMBER_PERCENTAGE, ""),
-                ("Height", ParameterType.NUMBER_PERCENTAGE, ""),
+                ("Center position", ParameterType.NUMBER_PERCENTAGE, "", False),
+                ("Width", ParameterType.NUMBER_PERCENTAGE, "", False),
+                ("Height", ParameterType.NUMBER_PERCENTAGE, "", False),
             ],
             parameter_data,
         )
@@ -256,9 +269,9 @@ def construct_chaser_layer(identifier: str, parameter_data: list[str]) -> Chaser
             identifier,
             [],
             [
-                ("Update speed [ms]", ParameterType.NUMBER_ABSOLUTE, ""),
-                ("Decay rate", ParameterType.NUMBER_ABSOLUTE, ""),
-                ("Intensity", ParameterType.NUMBER_PERCENTAGE, ""),
+                ("Update speed [ms]", ParameterType.NUMBER_ABSOLUTE, "", True),
+                ("Decay rate", ParameterType.NUMBER_ABSOLUTE, "", False),
+                ("Intensity", ParameterType.NUMBER_PERCENTAGE, "", False),
             ],
             parameter_data,
         )
@@ -267,10 +280,10 @@ def construct_chaser_layer(identifier: str, parameter_data: list[str]) -> Chaser
             identifier,
             [["fwd", "rev"]],
             [
-                ("Update speed [ms]", ParameterType.NUMBER_ABSOLUTE, ""),
-                ("Decay rate", ParameterType.NUMBER_ABSOLUTE, ""),
-                ("Number of waves", ParameterType.NUMBER_ABSOLUTE, ""),
-                ("Intensity on Mask", ParameterType.NUMBER_PERCENTAGE, ""),
+                ("Update speed [ms]", ParameterType.NUMBER_ABSOLUTE, "", True),
+                ("Decay rate", ParameterType.NUMBER_ABSOLUTE, "", False),
+                ("Number of waves", ParameterType.NUMBER_ABSOLUTE, "", False),
+                ("Intensity on Mask", ParameterType.NUMBER_PERCENTAGE, "", False),
             ],
             parameter_data,
         )

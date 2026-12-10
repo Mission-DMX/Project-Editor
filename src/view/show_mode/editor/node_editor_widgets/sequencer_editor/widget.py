@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtGui import QAction, Qt
 from PySide6.QtWidgets import (
+    QCheckBox,
     QDialog,
     QInputDialog,
     QListWidget,
@@ -18,6 +19,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from model.control_desk import BankSet
+from model.filter import DataType
 from model.filter_data.sequencer.sequencer_channel import SequencerChannel
 from model.filter_data.sequencer.sequencer_filter_model import SequencerFilterModel
 from model.filter_data.sequencer.transition import Transition
@@ -42,7 +45,6 @@ if TYPE_CHECKING:
     from PySide6.QtWidgets import QAbstractButton
 
     from model import Filter
-    from model.filter import DataType
 
 logger = getLogger(__name__)
 
@@ -115,6 +117,14 @@ class SequencerEditor(PreviewEditWidget):
         self._remove_transition_action.triggered.connect(self._remove_transition_clicked)
         self._remove_transition_action.setEnabled(False)
         transition_toolbar.addAction(self._remove_transition_action)
+        transition_toolbar.addSeparator()
+        self._preload_on_cue_switch_cb = QCheckBox("Preload defaults on cue switch")
+        self._preload_on_cue_switch_cb.setToolTip(
+            "When enabled, selecting a different cue in live preview also resets each fader "
+            "to the channel's configured default value."
+        )
+        self._preload_on_cue_switch_cb.toggled.connect(self._preload_on_cue_switch_toggled)
+        transition_toolbar.addWidget(self._preload_on_cue_switch_cb)
         layout.addWidget(transition_toolbar)
         self._transition_list_widget = QListWidget(transition_panel)
         self._transition_list_widget.currentRowChanged.connect(self._transition_selected)
@@ -156,6 +166,66 @@ class SequencerEditor(PreviewEditWidget):
         """Load the current configuration of the sequencer filter."""
         self._model.load_configuration(conf)
         self._populate_data()
+        self._restore_preload_on_cue_switch_state()
+
+    @property
+    def _preload_on_cue_switch_hint_key(self) -> str | None:
+        """Return the ui_hints key used to persist the preload-on-cue-switch flag, or None if unavailable."""
+        if self._filter_instance is None:
+            return None
+        return f"sequencer-preload-on-cue-switch:{self._filter_instance.filter_id}"
+
+    def _restore_preload_on_cue_switch_state(self) -> None:
+        """Restore the preload-on-cue-switch checkbox state from board ui_hints if present."""
+        key = self._preload_on_cue_switch_hint_key
+        if key is None:
+            return
+        stored = self._filter_instance.scene.board_configuration.ui_hints.get(key)
+        if stored is None:
+            return
+        self._preload_on_cue_switch_cb.blockSignals(True)
+        try:
+            self._preload_on_cue_switch_cb.setChecked(stored.lower() == "true")
+        finally:
+            self._preload_on_cue_switch_cb.blockSignals(False)
+
+    def _preload_on_cue_switch_toggled(self, checked: bool) -> None:
+        """Persist the checkbox state to board ui_hints."""
+        key = self._preload_on_cue_switch_hint_key
+        if key is None:
+            return
+        self._filter_instance.scene.board_configuration.ui_hints[key] = "true" if checked else "false"
+
+    def _link_bankset(self) -> None:
+        """Link the bankset and preload each channel's default value onto its fader."""
+        super()._link_bankset()
+        self._preload_channel_defaults_to_faders()
+
+    def _preload_channel_defaults_to_faders(self) -> None:
+        """Set each linked fader to the default value configured on its sequencer channel."""
+        if self._bankset is None:
+            return
+        for channel in self._model.channels:
+            col = self.bs_to_channel_mapping.get(channel.name)
+            if col is None:
+                continue
+            value = channel.default_value
+            match channel.data_type:
+                case DataType.DT_COLOR:
+                    col.color = value
+                case DataType.DT_8_BIT:
+                    col.fader_position = round(int(value) * 65535 / 255)
+                case DataType.DT_16_BIT:
+                    col.fader_position = int(value)
+                case DataType.DT_DOUBLE:
+                    col.fader_position = max(0, min(65535, round(float(value) * 65535)))
+                case DataType.DT_BOOL:
+                    col.fader_position = 0 if not value else 65535
+                case _:
+                    logger.warning("Cannot preload default for channel %s: unsupported data type %s.",
+                                   channel.name, channel.data_type)
+        self._bankset.update()
+        BankSet.push_messages_now()
 
     def get_widget(self) -> QWidget:
         """Return the widget to be placed in the editor dialog."""
@@ -205,6 +275,12 @@ class SequencerEditor(PreviewEditWidget):
             self._rename_transition_action.setEnabled(False)
         self._selected_transition = new_transition
         self._recolor_bankset()
+        if (
+            new_transition is not None
+            and self._bankset is not None
+            and self._preload_on_cue_switch_cb.isChecked()
+        ):
+            self._preload_channel_defaults_to_faders()
 
     def _deselect_transition(self) -> None:
         """Deselect any previous transition."""

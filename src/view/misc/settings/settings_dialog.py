@@ -2,12 +2,15 @@
 
 from typing import TYPE_CHECKING
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
     QLineEdit,
+    QPushButton,
     QSpinBox,
     QTabWidget,
     QTextEdit,
@@ -15,6 +18,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from controller.file.user_defaults import get_user_default, set_user_default
 from view.show_mode.player.external_ui_windows import update_window_count
 
 if TYPE_CHECKING:
@@ -49,6 +53,11 @@ class SettingsDialog(QDialog):
         general_layout.addRow("Stage Filename: ", self._stage_filename_tb)
         self.show_notes_tb = QTextEdit(self._general_settings_tab)
         general_layout.addRow("Notes: ", self.show_notes_tb)
+        self._startup_tab_cbox = QComboBox(self._general_settings_tab)
+        self._startup_tab_cbox.addItem("Console Mode", "console")
+        self._startup_tab_cbox.addItem("Editor Mode", "editor")
+        self._startup_tab_cbox.setToolTip("Which main window tab is active after the editor starts.")
+        general_layout.addRow("Startup Tab", self._startup_tab_cbox)
         self._general_settings_tab.setLayout(general_layout)
         self._category_tab_bar.addTab(self._general_settings_tab, "General")
 
@@ -61,6 +70,13 @@ class SettingsDialog(QDialog):
             "At which brightness level should the main fader be after the show file has been loaded?"
         )
         play_layout.addRow("Default Main Brightness", self._default_main_brightness_tb)
+        self._remote_cli_port_cb = QCheckBox(
+            "Enable remote control port (takes effect on next start)", self._play_tab
+        )
+        self._remote_cli_port_cb.setToolTip(
+            "If enabled, the CLI remote control server binds TCP/2929 at app startup. Off by default."
+        )
+        play_layout.addRow("Remote Control Port", self._remote_cli_port_cb)
         self._play_tab.setLayout(play_layout)
         self._category_tab_bar.addTab(self._play_tab, "Play")
 
@@ -78,10 +94,24 @@ class SettingsDialog(QDialog):
         self._show_ui_window_count_tb.setMinimum(0)
         self._show_ui_window_count_tb.setMaximum(1024)
         editor_layout.addRow("Additional UI Window Count", self._show_ui_window_count_tb)
+
+        self._column_count_cbox = QComboBox(self._editor_tab)
+        self._column_count_cbox.addItems(["0", "8", "16"])
+        self._column_count_cbox.setToolTip(
+            "Must match the physically connected fish hardware "
+            "(X-Touch alone = 8, X-Touch + extender = 16, headless setups = 0)."
+        )
+        editor_layout.addRow("General purpose fader columns per bank", self._column_count_cbox)
         self._editor_tab.setLayout(editor_layout)
         self._category_tab_bar.addTab(self._editor_tab, "Editor")
 
         self.button_box = QDialogButtonBox(exit_buttons)
+        self._set_default_btn = QPushButton("Save as defaults for new shows")
+        self._set_default_btn.setToolTip(
+            "Persist the current values as user defaults applied to new show files."
+        )
+        self._set_default_btn.clicked.connect(self._set_all_as_default)
+        self.button_box.addButton(self._set_default_btn, QDialogButtonBox.ButtonRole.ActionRole)
         self.button_box.accepted.connect(self._ok_button_pressed)
         self.button_box.rejected.connect(self._cancle_button_pressed)
         self.button_box.button(QDialogButtonBox.StandardButton.Apply).clicked.connect(self.apply)
@@ -116,6 +146,18 @@ class SettingsDialog(QDialog):
             self._show_ui_window_count_tb.setValue(int(new_show.ui_hints.get("show_ui_window_count", "0")))
         except ValueError:
             self._show_ui_window_count_tb.setValue(0)
+        column_count_default = get_user_default("hardware", "general_purpose_fader_column_count", "8")
+        column_count_raw = new_show.ui_hints.get("general_purpose_fader_column_count", column_count_default)
+        if column_count_raw not in ("0", "8", "16"):
+            column_count_raw = "8"
+        self._column_count_cbox.setCurrentIndex(self._column_count_cbox.findText(column_count_raw))
+        self._remote_cli_port_cb.setChecked(
+            str(get_user_default("play", "remote_control_port_enabled", "false")).lower() == "true"
+        )
+        startup_value = get_user_default("general", "startup_tab", "console")
+        if startup_value not in ("console", "editor"):
+            startup_value = "console"
+        self._startup_tab_cbox.setCurrentIndex(max(self._startup_tab_cbox.findData(startup_value), 0))
 
     def apply(self) -> None:
         """Apply the current dialed in settings."""
@@ -126,10 +168,17 @@ class SettingsDialog(QDialog):
             "false" if self._brightness_mixin_enbled_cb.isChecked() else "true"
         )
         self._show.ui_hints["show_ui_window_count"] = str(self._show_ui_window_count_tb.value())
+        self._show.ui_hints["general_purpose_fader_column_count"] = self._column_count_cbox.currentText()
         stage_filename = str(self._stage_filename_tb.text()).strip()
         if stage_filename and not stage_filename.endswith((".yaml", ".yml")):
             stage_filename += ".yaml"
         self._show.ui_hints["associated_stage_file"] = stage_filename
+        set_user_default(
+            "play",
+            "remote_control_port_enabled",
+            "true" if self._remote_cli_port_cb.isChecked() else "false",
+        )
+        set_user_default("general", "startup_tab", str(self._startup_tab_cbox.currentData()))
         update_window_count(self._show_ui_window_count_tb.value(), self._show)
 
     def _ok_button_pressed(self) -> None:
@@ -138,3 +187,20 @@ class SettingsDialog(QDialog):
 
     def _cancle_button_pressed(self) -> None:
         self.reject()
+
+    def _set_all_as_default(self) -> None:
+        set_user_default("play", "default_main_brightness", str(self._default_main_brightness_tb.value()))
+        set_user_default(
+            "editor",
+            "color-mixin-auto-add-disabled",
+            "false" if self._brightness_mixin_enbled_cb.isChecked() else "true",
+        )
+        set_user_default("editor", "show_ui_window_count", str(self._show_ui_window_count_tb.value()))
+        set_user_default(
+            "hardware",
+            "general_purpose_fader_column_count",
+            self._column_count_cbox.currentText(),
+        )
+        original = self._set_default_btn.text()
+        self._set_default_btn.setText("Saved")
+        QTimer.singleShot(1500, lambda: self._set_default_btn.setText(original))

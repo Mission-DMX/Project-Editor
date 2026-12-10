@@ -202,6 +202,23 @@ class BoardConfiguration:
         return self._ui_hints
 
     @property
+    def general_purpose_fader_column_count(self) -> int:
+        """Columns per fader bank (0, 8 or 16).
+
+        Resolves show UI hint, then user default (~/.local/share/missionDMX/default_settings.ini),
+        falling back to 8.
+        """
+        from controller.file.user_defaults import get_user_default
+        raw = self._ui_hints.get("general_purpose_fader_column_count")
+        if raw is None:
+            raw = get_user_default("hardware", "general_purpose_fader_column_count", "8")
+        try:
+            v = int(raw)
+        except (TypeError, ValueError):
+            v = 8
+        return v if v in (0, 8, 16) else 8
+
+    @property
     def broadcaster(self) -> Broadcaster:
         """The broadcaster the board configuration uses."""
         return self._broadcaster

@@ -1,0 +1,117 @@
+{
+  "name": "Circle Wall",
+  "description": "Like the circle preset, except that it works for projections againsta vertical surface. Oscillates pan and tilt as a cos/sin pair around `(pan_center, tilt_center)` so the beam traces a circle in the fixture's (pan, tilt) angle space. `pan_center` / `tilt_center` set where the circle's centre sits; aim the fixture at the surface's centre with these hints — use `tilt_center = 0.5` for a wall projection with the fixture roughly horizontal, `tilt_center = 1.0` for a ceiling, or `tilt_center = 0.0` for a floor. `size` and `distance` scale the apparent circle radius. One full rotation takes `seconds`. The (pan, tilt) circle projects faithfully onto a surface *perpendicular* to the beam's rest direction for modest angular amplitudes; at large `size/distance` ratios on a floor or ceiling the pan-tilt gimbal geometry stretches the projection into a figure 8.",
+  "applies_for": "position",
+  "hints": [
+    {
+      "id": "seconds",
+      "type": "float",
+      "default": 10,
+      "min": 0.1
+    },
+    {
+      "id": "size",
+      "type": "float",
+      "default": 1,
+      "min": 0.0
+    },
+    {
+      "id": "distance",
+      "type": "float",
+      "default": 10,
+      "min": 0.1
+    },
+    {
+      "id": "pan_range_deg",
+      "type": "float",
+      "default": 540,
+      "min": 1
+    },
+    {
+      "id": "tilt_range_deg",
+      "type": "float",
+      "default": 270,
+      "min": 1
+    },
+    {
+      "id": "pan_center",
+      "type": "float",
+      "default": 0.5,
+      "min": 0.0,
+      "max": 1.0
+    },
+    {
+      "id": "tilt_center",
+      "type": "float",
+      "default": 0.5,
+      "min": 0.0,
+      "max": 1.0
+    }
+  ],
+  "kf_requests": [
+    {
+      "duration": "{{ [seconds - 0.025, 0.025] | max }}",
+      "channels": {
+        "pan_value": "0.0",
+        "pan_curvesel": "2",
+        "pan_factor_inner": "360",
+        "pan_factor_outer": "{{ ([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / pan_range_deg }}",
+        "pan_phase": "0.0",
+        "pan_offset": "{{ pan_center }}",
+        "tilt_value": "0.0",
+        "tilt_curvesel": "1",
+        "tilt_factor_inner": "360",
+        "tilt_factor_outer": "{{ ([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / tilt_range_deg }}",
+        "tilt_phase": "0.0",
+        "tilt_offset": "{{ tilt_center }}"
+      },
+      "channel_transitions": {
+        "pan_value": "edg",
+        "tilt_value": "edg"
+      }
+    },
+    {
+      "duration": "0.025",
+      "channels": {
+        "pan_value": "1.0",
+        "pan_curvesel": "2",
+        "pan_factor_inner": "360",
+        "pan_factor_outer": "{{ ([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / pan_range_deg }}",
+        "pan_phase": "0.0",
+        "pan_offset": "{{ pan_center }}",
+        "tilt_value": "1.0",
+        "tilt_curvesel": "1",
+        "tilt_factor_inner": "360",
+        "tilt_factor_outer": "{{ ([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / tilt_range_deg }}",
+        "tilt_phase": "0.0",
+        "tilt_offset": "{{ tilt_center }}"
+      },
+      "channel_transitions": {
+        "pan_value": "lin",
+        "tilt_value": "lin"
+      }
+    }
+  ],
+  "warnings": [
+    {
+      "when": "seconds > step_duration_seconds",
+      "message": "Full rotation takes {{ seconds }} s but the step is only {{ step_duration_seconds }} s; the circle will be cut short mid-trace."
+    },
+    {
+      "when": "size * 57.2958 / distance > ([pan_range_deg / 2, tilt_range_deg / 2] | min)",
+      "message": "Requested apparent size ({{ (size * 57.2958 / distance) | round(1) }} deg) exceeds half the fixture's smaller mechanical range ({{ ([pan_range_deg / 2, tilt_range_deg / 2] | min) | round(1) }} deg); the circle will be clamped to the mechanical limit and look flattened."
+    },
+    {
+      "when": "size / distance > 0.2",
+      "message": "size/distance = {{ (size / distance) | round(2) }} is large enough that on a floor or ceiling projection the pan-tilt gimbal geometry will visibly stretch the circle into a figure 8; keep size/distance below ~0.2 or use the Circle preset for gimbal-correct floor projections."
+    },
+    {
+      "when": "pan_center + ([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / pan_range_deg > 1.0 or pan_center - ([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / pan_range_deg < 0.0",
+      "message": "Pan centre ({{ pan_center }}) combined with the circle amplitude pushes the fixture past its pan mechanical limit; one side of the circle will be clamped."
+    },
+    {
+      "when": "tilt_center + ([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / tilt_range_deg > 1.0 or tilt_center - ([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / tilt_range_deg < 0.0",
+      "message": "Tilt centre ({{ tilt_center }}) combined with the circle amplitude pushes the fixture past its tilt mechanical limit; one side of the circle will be clamped."
+    }
+  ]
+}

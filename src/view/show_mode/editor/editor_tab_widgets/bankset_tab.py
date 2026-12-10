@@ -1,5 +1,7 @@
 """Contains BankSet editor tab widget."""
 
+from typing import TYPE_CHECKING
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import (
@@ -12,30 +14,41 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QListWidgetItem,
+    QScrollArea,
     QSpinBox,
     QToolBar,
     QVBoxLayout,
     QWidget,
 )
 
+import proto.Console_pb2
 from model.color_hsi import ColorHSI
 from model.control_desk import BankSet, ColorDeskColumn, FaderBank, RawDeskColumn
+
+if TYPE_CHECKING:
+    from model import BoardConfiguration
+
+
+_LCD_COLOR_NAMES = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"]
 
 
 class BankSetTabWidget(QWidget):
     """Editor Tab to edit BankSets."""
 
-    def __init__(self, parent: QWidget, bankset: BankSet) -> None:
+    def __init__(self, parent: QWidget, bankset: BankSet, show: "BoardConfiguration") -> None:
         """Initialize tab widget for given BankSet."""
         super().__init__(parent)
         self._bankset: BankSet | None = None
+        self._show = show
 
         layout = QVBoxLayout()
         self._tool_bar = QToolBar()
         self._tool_bar.addAction(QIcon.fromTheme("system-software-update"), "Refresh bankset on fish",
                                  lambda: self._bankset.update() if self._bankset is not None else False)
         self._tool_bar.addAction(QIcon.fromTheme("document-new"), "Add Bank", self._add_bank)
-        self._tool_bar.addAction(QIcon.fromTheme("list-add"), "Add Column to current Bank", self._add_column)
+        self._add_column_action = self._tool_bar.addAction(
+            QIcon.fromTheme("list-add"), "Add Column to current Bank", self._add_column,
+        )
         self._new_column_type_cbox = QComboBox()
         self._new_column_type_cbox.insertItems(0, ["Numbers", "Color"])
         self._new_column_type_cbox.setCurrentIndex(1)
@@ -47,7 +60,7 @@ class BankSetTabWidget(QWidget):
         self._bank_list = QListWidget(self)
         self._bank_list.itemClicked.connect(self._select_bank_to_edit)
 
-        self._bank_edit_widget = _BankEditWidget(self)
+        self._bank_edit_widget = _BankEditWidget(self, show)
 
         layout.addWidget(self._tool_bar)  # TODO do we want the list view to be next to the tool bar?
         layout.addWidget(self._bank_list)
@@ -81,6 +94,7 @@ class BankSetTabWidget(QWidget):
             self._tool_bar.setEnabled(False)
             self._description_text_box.setText("")
             self._description_text_box.setEnabled(False)
+        self._refresh_add_column_action_state()
 
     def _add_bank(self) -> None:
         if not self._bankset:
@@ -90,6 +104,7 @@ class BankSetTabWidget(QWidget):
         self._bankset.add_bank(b)
         self._insert_bank(b, was_empty)
         self._bankset.update_required = True
+        self._refresh_add_column_action_state()
 
     def _insert_bank(self, b: FaderBank, was_empty: bool) -> None:
         bank_list_item = _BankItem(b, self._bank_list.count())
@@ -107,12 +122,16 @@ class BankSetTabWidget(QWidget):
         item.update_description_text()
         self._bank_edit_widget.bank = item.bank
         self._bank_edit_widget.set_linked_bank_item(item)
+        self._refresh_add_column_action_state()
 
     def _add_column(self) -> None:
+        limit = self._show.general_purpose_fader_column_count if self._show else 8
+        if limit == 0:
+            return
         for item in self._bank_list.selectedItems():
             if not isinstance(item, _BankItem):
                 continue
-            if len(item.bank.columns) > 7:
+            if len(item.bank.columns) >= limit:
                 continue
             col = ColorDeskColumn() if self._new_column_type_cbox.currentText() == "Color" else RawDeskColumn()
             item.bank.columns.append(col)
@@ -120,10 +139,29 @@ class BankSetTabWidget(QWidget):
             item.update_description_text()
             break
         self._bankset.update_required = True
+        self._refresh_add_column_action_state()
 
     def _description_text_changed(self, text: str) -> None:
         if text and self._bankset:
             self.bankset.description = text
+
+    def _refresh_add_column_action_state(self) -> None:
+        if self._bankset is None:
+            self._add_column_action.setEnabled(False)
+            return
+        limit = self._show.general_purpose_fader_column_count if self._show else 8
+        if limit == 0:
+            self._add_column_action.setEnabled(False)
+            return
+        selected = self._bank_list.selectedItems()
+        if not selected:
+            self._add_column_action.setEnabled(False)
+            return
+        for item in selected:
+            if isinstance(item, _BankItem) and len(item.bank.columns) < limit:
+                self._add_column_action.setEnabled(True)
+                return
+        self._add_column_action.setEnabled(False)
 
 
 class _BankItem(QListWidgetItem):
@@ -148,14 +186,17 @@ class _BankItem(QListWidgetItem):
 
 class _BankEditWidget(QWidget):
 
-    def __init__(self, parent: QWidget) -> None:
+    def __init__(self, parent: QWidget, show: "BoardConfiguration | None" = None) -> None:
         super().__init__(parent)
         self._bank: FaderBank | None = None
         self._bank_item: _BankItem | None = None
+        self._show = show
         layout = QVBoxLayout()
 
+        self._column_group_boxes: list[QGroupBox] = []
         self._labels: list[QLabel] = []
         self._text_widgets: list[QLineEdit] = []
+        self._display_color_cboxes: list[QComboBox] = []
         self._top_inverted_widgets: list[QCheckBox] = []
         self._bottom_inverted_widgets: list[QCheckBox] = []
         self._raw_encoder_spin_boxes: list[QSpinBox] = []
@@ -168,15 +209,25 @@ class _BankEditWidget(QWidget):
         column_edit_row_container = QWidget(self)
         column_edit_row_container_layout = QHBoxLayout()
 
-        for i in range(8):
-            column_widget = QGroupBox(self, "Column " + str(i))
+        for i in range(16):
+            column_widget = QGroupBox("Column " + str(i), column_edit_row_container)
             column_widget.setMinimumWidth(100)
             column_widget.setMinimumHeight(300)
             column_layout = QVBoxLayout()
             column_widget.setLayout(column_layout)
+            self._column_group_boxes.append(column_widget)
             self._labels.append(QLabel("Empty"))
             column_layout.addWidget(self._labels[i])
             column_layout.addWidget(QLabel("Display Text:"))
+            display_color_cbox = QComboBox(column_widget)
+            display_color_cbox.addItems(_LCD_COLOR_NAMES)
+            display_color_cbox.setCurrentIndex(int(proto.Console_pb2.lcd_color.white))
+            display_color_cbox.currentIndexChanged.connect(
+                lambda idx, ci=i: self._display_color_changed(ci, idx),
+            )
+            self._display_color_cboxes.append(display_color_cbox)
+            column_layout.addWidget(QLabel("Background"))
+            column_layout.addWidget(display_color_cbox)
             self._text_widgets.append(QLineEdit(column_widget))
             self._text_widgets[i].textChanged.connect(
                 lambda _, ci=i: self._display_text_field_changed(ci),
@@ -238,7 +289,13 @@ class _BankEditWidget(QWidget):
             column_layout.addWidget(self._color_labels[i])
             column_edit_row_container_layout.addWidget(column_widget)
         column_edit_row_container.setLayout(column_edit_row_container_layout)
-        layout.addWidget(column_edit_row_container)
+
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(column_edit_row_container)
+        layout.addWidget(scroll)
         self.setLayout(layout)
 
         self.bank = None
@@ -257,15 +314,21 @@ class _BankEditWidget(QWidget):
 
     def refresh_column_count(self) -> None:
         number_of_columns = len(self._bank.columns) if self._bank else 0
+        visible_count = self._show.general_purpose_fader_column_count if self._show else 8
         for i in range(len(self._text_widgets)):
-            column_enabled = i < number_of_columns
+            self._column_group_boxes[i].setVisible(i < visible_count)
+            column_enabled = i < number_of_columns and i < visible_count
             self._text_widgets[i].setEnabled(column_enabled)
+            self._display_color_cboxes[i].setEnabled(column_enabled)
             self._top_inverted_widgets[i].setEnabled(column_enabled)
             self._bottom_inverted_widgets[i].setEnabled(column_enabled)
             if column_enabled:
                 current_column = self._bank.columns[i]
                 self._labels[i].setText("Color" if isinstance(current_column, ColorDeskColumn) else "Number")
                 self._text_widgets[i].setText(current_column.display_name)
+                self._display_color_cboxes[i].blockSignals(True)
+                self._display_color_cboxes[i].setCurrentIndex(int(current_column.display_color))
+                self._display_color_cboxes[i].blockSignals(False)
                 self._top_inverted_widgets[i].setChecked(current_column.top_display_line_inverted)
                 self._bottom_inverted_widgets[i].setChecked(current_column.bottom_display_line_inverted)
                 is_raw_column_instance = isinstance(current_column, RawDeskColumn)
@@ -291,6 +354,9 @@ class _BankEditWidget(QWidget):
             else:
                 self._labels[i].setText("Empty")
                 self._text_widgets[i].setText("")
+                self._display_color_cboxes[i].blockSignals(True)
+                self._display_color_cboxes[i].setCurrentIndex(int(proto.Console_pb2.lcd_color.white))
+                self._display_color_cboxes[i].blockSignals(False)
                 self._top_inverted_widgets[i].setChecked(False)
                 self._bottom_inverted_widgets[i].setChecked(False)
                 self._raw_encoder_spin_boxes[i].setEnabled(False)
@@ -311,6 +377,12 @@ class _BankEditWidget(QWidget):
             self._bank.columns[index].display_name = self._text_widgets[index].text()
             if self._bank_item:
                 self._bank_item.update_description_text()
+
+    def _display_color_changed(self, index: int, color_index: int) -> None:
+        if self._bank and len(self._bank.columns) > index:
+            col = self._bank.columns[index]
+            col.display_color = color_index
+            col.update()
 
     def _top_inverted_changed(self, index: int) -> None:
         if self._bank and len(self._bank.columns) > index:

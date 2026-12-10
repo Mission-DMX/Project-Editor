@@ -5,17 +5,21 @@ from __future__ import annotations
 from logging import getLogger
 from typing import TYPE_CHECKING, override
 
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QListWidget,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QWidget,
 )
 
-from model.events import MAX_EVENT_ID_VALUE, ScheduledEvent, TriggerType, clamp_event_arguments
+from model import Broadcaster
+from model.events import MAX_EVENT_ID_VALUE, ScheduledEvent, TriggerType, clamp_event_arguments, get_sender_by_id
 from utility import to_int
 from view.show_mode.editor.node_editor_widgets import NodeEditorFilterConfigWidget
 from view.show_mode.editor.node_editor_widgets.event_scheduler_config_widget.event_list_item_widget import (
@@ -31,6 +35,29 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
 logger = getLogger(__name__)
+
+_MATRIX_PREFERRED_WIDTH = 600
+_MATRIX_PREFERRED_HEIGHT = 320
+_MATRIX_MINIMUM_WIDTH = 400
+_MATRIX_MINIMUM_HEIGHT = 160
+
+
+class _MatrixScrollArea(QScrollArea):
+    """Scroll area for the TriggerMatrixEditor with a constant preferred size.
+
+    Without this override, QScrollArea's sizeHint tracks the hosted TriggerMatrixEditor's sizeHint, which
+    grows linearly with the number of events. The hosting FilterSettingsDialog then grew along with the
+    matrix, so scroll bars never kicked in. Advertising constant hints keeps the dialog at a predictable
+    size so the scroll bars actually engage once the matrix exceeds the viewport.
+    """
+
+    @override
+    def sizeHint(self) -> QSize:
+        return QSize(_MATRIX_PREFERRED_WIDTH, _MATRIX_PREFERRED_HEIGHT)
+
+    @override
+    def minimumSizeHint(self) -> QSize:
+        return QSize(_MATRIX_MINIMUM_WIDTH, _MATRIX_MINIMUM_HEIGHT)
 
 
 class EventSchedulerSettingsWidget(NodeEditorFilterConfigWidget):
@@ -60,6 +87,9 @@ class EventSchedulerSettingsWidget(NodeEditorFilterConfigWidget):
         self._remove_event_btn = QPushButton("Remove Event")
         self._remove_event_btn.clicked.connect(self._remove_event_clicked)
         btn_layout.addWidget(self._remove_event_btn)
+        self._sync_event_names_btn = QPushButton("Sync Event Names")
+        self._sync_event_names_btn.clicked.connect(self._sync_event_names_clicked)
+        btn_layout.addWidget(self._sync_event_names_btn)
         btn_layout.addStretch()
         self._add_step_btn = QPushButton("+")
         self._add_step_btn.clicked.connect(self._add_step)
@@ -68,8 +98,14 @@ class EventSchedulerSettingsWidget(NodeEditorFilterConfigWidget):
         self._remove_step_btn.clicked.connect(self._remove_step)
         btn_layout.addWidget(self._remove_step_btn)
         layout.addRow("Change number of steps", btn_layout)
-        self._matrix_editor = TriggerMatrixEditor(self._widget)
-        layout.addWidget(self._matrix_editor)
+        self._matrix_editor = TriggerMatrixEditor()
+        self._matrix_scroll_area = _MatrixScrollArea(self._widget)
+        self._matrix_scroll_area.setWidgetResizable(True)
+        self._matrix_scroll_area.setWidget(self._matrix_editor)
+        self._matrix_scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._matrix_scroll_area.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._matrix_scroll_area.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        layout.addWidget(self._matrix_scroll_area)
         self._sync_trigger_group = QGroupBox("Synchronization Trigger", self._widget)
         sync_trigger_layout = QFormLayout()
         self._sync_trigger_sender_tb = QSpinBox()
@@ -286,6 +322,50 @@ class EventSchedulerSettingsWidget(NodeEditorFilterConfigWidget):
         taken_item = self._event_list.takeItem(selected_row)
         del taken_item  # dropping the reference deletes the item and removes its row from the list
         self._matrix_editor.remove_event(selected_row)
+
+    def _sync_event_names_clicked(self, _: bool) -> None:
+        """Reconcile scheduler event names with the global per-sender rename table.
+
+        For each row: if a rename entry exists for the event key, pull its value into the scheduler.
+        Otherwise push the scheduler's current name into ``sender.renamed_events``.
+        """
+        event_names = list(self._matrix_editor.event_names)
+        modified_sender_ids: set[int] = set()
+        names_changed = False
+        for row in range(self._event_list.count()):
+            item = self._event_list.item(row)
+            if not isinstance(item, AnnotatedListWidgetItem):
+                logger.error("Expected AnnotatedListWidgetItem.")
+                continue
+            item_data = item.annotated_data
+            if not isinstance(item_data, tuple):
+                logger.error("Expected AnnotatedListWidgetItem to be of correct type.")
+                continue
+            if row >= len(event_names):
+                logger.warning("Row %d has no matching event name entry; skipping sync.", row)
+                continue
+            sender_id, sender_function, event_type, arguments = item_data
+            sender = get_sender_by_id(sender_id)
+            if sender is None:
+                logger.warning("Sender %d not available; skipping sync for row %d.", sender_id, row)
+                continue
+            key = (int(event_type.value), sender_function, "".join(chr(c) for c in arguments))
+            if key in sender.renamed_events:
+                rename_value = sender.renamed_events[key]
+                if rename_value != event_names[row]:
+                    event_names[row] = rename_value
+                    item_widget = self._event_list.itemWidget(item)
+                    if isinstance(item_widget, EventListItemWidget):
+                        item_widget.set_name(rename_value)
+                    names_changed = True
+            else:
+                sender.renamed_events[key] = event_names[row]
+                modified_sender_ids.add(sender.index_on_fish)
+        if names_changed:
+            self._matrix_editor.event_names = event_names
+        broadcaster = Broadcaster()
+        for sid in modified_sender_ids:
+            broadcaster.event_rename_action_occurred.emit(sid)
 
     def _event_added(self, dialog: EventSelectionDialog) -> None:
         """Add the event selected in the given dialog to the scheduler configuration.

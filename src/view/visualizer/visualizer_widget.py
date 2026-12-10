@@ -7,7 +7,9 @@ single QSplitter and relays signals between them.
 
 from __future__ import annotations
 
+import datetime as dt
 from logging import getLogger
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, override
 
 from PySide6 import QtCore, QtWidgets
@@ -124,7 +126,9 @@ def _build_color_section(device: UsedFixture) -> dict[str, Any] | None:
     col_mapping = auto_detect_mapping(ch_names, ColorRole)
     wheel_configs = extract_wheel_configs(device)
 
-    has_direct = any(col_mapping.get(role, -1) >= 0 for role in ("red", "green", "blue", "white", "amber", "uv"))
+    # Colour mapping is now ``{role: list[int]}``; a non-empty list for any colour role
+    # means the fixture contributes to the beam colour directly rather than via a wheel.
+    has_direct = any(col_mapping.get(role) for role in ("red", "green", "blue", "white", "amber", "uv"))
     if not has_direct and not wheel_configs:
         return None
 
@@ -242,6 +246,7 @@ class StageVisualizerWidget(QtWidgets.QSplitter):
         self._editor_widget.group_requested.connect(self._on_group_requested)
         self._editor_widget.remove_group_requested.connect(self._on_remove_group)
         self._editor_widget.dmx_toggled.connect(self._on_dmx_toggled)
+        self._editor_widget.screenshot_requested.connect(self._on_screenshot_requested)
 
         # 3D viewport -> mediator
         self._gl_widget.fixture_clicked.connect(self._on_fixture_clicked)
@@ -273,9 +278,12 @@ class StageVisualizerWidget(QtWidgets.QSplitter):
         self._save_failed = False
 
         # When the show file was loaded before the visualizer was constructed,
-        # the ``show_file_loaded`` signal never fires here. Run the backfill once
-        # against whatever fixtures the board already knows about.
+        # the ``show_file_loaded`` signal never fires here. Run the refresh +
+        # backfill pair once against whatever fixtures the board already knows about.
+        needs_save = self._refresh_stale_device_sections()
         if self._backfill_color_sections():
+            needs_save = True
+        if needs_save:
             self._schedule_save()
 
     @override
@@ -342,7 +350,10 @@ class StageVisualizerWidget(QtWidgets.QSplitter):
         # that were saved before the auto-config knew how to detect RGB(W/A/UV)
         # and colour wheels. Also persist, so the stage file converges once the
         # user re-opens it with the show file loaded.
+        needs_save = self._refresh_stale_device_sections()
         if self._backfill_color_sections():
+            needs_save = True
+        if needs_save:
             self._schedule_save()
 
         logger.info("Stage loaded: %d objects", len(new_config.objects))
@@ -419,6 +430,124 @@ class StageVisualizerWidget(QtWidgets.QSplitter):
         except Exception as e:
             logger.debug("Could not populate pan_tilt_range: %s", e)
 
+    def _refresh_stale_device_sections(self) -> bool:
+        """Re-derive ``device_config`` sections that have drifted from the linked OFL fixture.
+
+        ``_backfill_color_sections`` only fills in *missing* sections. When a show file is
+        re-patched (or the OFL fixture file changes) the stored ``device_config`` can keep
+        referencing a different fixture — wrong colour-wheel channel offset, stale slot
+        colours, or the legacy 2-tuple ``pan_tilt_range`` that assumes 0-centred symmetric
+        axes. This helper walks every beam fixture that points at a currently-patched
+        DMX fixture and updates the known-divergent fields in place.
+
+        Returns:
+            ``True`` if any object was updated, so the caller can schedule a stage save.
+
+        """
+        if not self._stage_config.objects:
+            return False
+        updated = False
+        for obj in self._stage_config.objects:
+            if not isinstance(obj, (MovingHead, ParCan)):
+                continue
+            dc = obj.device_config
+            if not dc:
+                continue
+            mv = dc.get("movement") or {}
+            universe = mv.get("universe")
+            start = mv.get("start_channel")
+            if universe is None or start is None:
+                continue
+            fixture = self._find_fixture_by_address(int(universe), int(start))
+            if fixture is None:
+                continue
+
+            if self._refresh_stale_pan_tilt_range(obj, mv, fixture):
+                updated = True
+            if self._refresh_stale_color_section(obj, dc, fixture):
+                updated = True
+        return updated
+
+    def _refresh_stale_pan_tilt_range(
+        self, obj: StageObject, movement_cfg: dict[str, Any], fixture: UsedFixture,
+    ) -> bool:
+        """Upgrade a legacy 2-tuple pan_tilt_range to the fresh 4-tuple from the OFL.
+
+        Only acts when the stored value is a 2-element list/tuple (the legacy span form)
+        or when the OFL fixture reports usable axis limits and the stored value is still
+        the symmetric default. Leaves manually-set 4-tuples untouched.
+        """
+        stored = movement_cfg.get("pan_tilt_range")
+        fixture_limits = fixture.axis_movement_limits
+        fresh = get_movement_range(fixture)
+
+        needs_upgrade = False
+        if isinstance(stored, (list, tuple)) and len(stored) == 2:
+            needs_upgrade = True
+        elif fixture_limits is not None and isinstance(stored, (list, tuple)) and len(stored) == 4:
+            try:
+                stored_tuple = tuple(float(v) for v in stored)
+            except (TypeError, ValueError):
+                needs_upgrade = True
+            else:
+                if stored_tuple != tuple(float(v) for v in fresh):
+                    # The OFL knows better than the persisted default fallback;
+                    # replace so the viewport honours the fixture's real area.
+                    needs_upgrade = True
+
+        if not needs_upgrade:
+            return False
+        movement_cfg["pan_tilt_range"] = fresh
+        logger.info(
+            "Refreshed pan/tilt range for %s (%s) from %s: %s -> %s",
+            obj.id, obj.get_type(), fixture.name, stored, fresh,
+        )
+        return True
+
+    def _refresh_stale_color_section(
+        self, obj: StageObject, dc: dict[str, Any], fixture: UsedFixture,
+    ) -> bool:
+        """Re-derive ``device.color.wheel`` and ``device.color.mapping`` from the OFL.
+
+        Preserves unrelated keys the user (or future UI) may have added. Only writes
+        when the fresh projection differs from what's stored, so repeat loads don't
+        churn the stage file.
+        """
+        color_cfg = dc.get("color")
+        if color_cfg is None:
+            return False
+        try:
+            fresh = _build_color_section(fixture)
+        except Exception as e:
+            logger.debug("Could not refresh colour section for %s: %s", obj.id, e)
+            return False
+        if fresh is None:
+            return False
+
+        changed = False
+        fresh_mapping = fresh.get("mapping")
+        if fresh_mapping is not None and color_cfg.get("mapping") != fresh_mapping:
+            color_cfg["mapping"] = fresh_mapping
+            changed = True
+
+        fresh_wheel = fresh.get("wheel")
+        stored_wheel = color_cfg.get("wheel")
+        if fresh_wheel is not None and stored_wheel != fresh_wheel:
+            color_cfg["wheel"] = fresh_wheel
+            changed = True
+        elif fresh_wheel is None and stored_wheel is not None:
+            # The OFL no longer reports a colour-contributing wheel at this address;
+            # drop the stale wheel so the visualizer stops reading bogus channels.
+            color_cfg.pop("wheel", None)
+            changed = True
+
+        if changed:
+            logger.info(
+                "Refreshed DMX colour section for %s (%s) from %s",
+                obj.id, obj.get_type(), fixture.name,
+            )
+        return changed
+
     def _get_fixtures(self) -> list[UsedFixture]:
         try:
             return list(self._board_configuration.fixtures)
@@ -427,9 +556,13 @@ class StageVisualizerWidget(QtWidgets.QSplitter):
 
     def _refresh_fixtures(self) -> None:
         self._editor_widget.set_used_fixtures(self._get_fixtures())
-        # Fixtures may have appeared or changed address; try again to backfill
-        # colour sections on any beam fixtures that are still missing one.
+        # Fixtures may have appeared or changed address; refresh any stale
+        # device sections first (wheel channel/slots, legacy 2-tuple pan/tilt
+        # ranges) and then backfill any still-missing colour sections.
+        needs_save = self._refresh_stale_device_sections()
         if self._backfill_color_sections():
+            needs_save = True
+        if needs_save:
             self._schedule_save()
             self._gl_widget.update()
 
@@ -657,6 +790,34 @@ class StageVisualizerWidget(QtWidgets.QSplitter):
     def _on_dmx_toggled(self, _enabled: bool) -> None:
         """React to the DMX Live checkbox; visibility decides whether we actually poll."""
         self._update_dmx_polling()
+
+    def _on_screenshot_requested(self) -> None:
+        """Save the current 3D viewport as a PNG in the user's pictures directory.
+
+        Filename is ``missiondmx_visualizer_%Y-%m-%d_%H-%M-%S-%f.png``. Uses
+        ``QOpenGLWidget.grabFramebuffer`` for a crisp capture of exactly the
+        OpenGL render (window chrome and the editor panel are excluded).
+        Falls back to the home directory if ``QStandardPaths.PicturesLocation``
+        reports an empty path on this system.
+        """
+        image = self._gl_widget.grabFramebuffer()
+        if image.isNull():
+            logger.warning("Screenshot aborted: QOpenGLWidget framebuffer grab returned a null image.")
+            return
+        pictures_dir = QtCore.QStandardPaths.writableLocation(
+            QtCore.QStandardPaths.StandardLocation.PicturesLocation,
+        )
+        target_dir = Path(pictures_dir) if pictures_dir else Path.home()
+        target_dir.mkdir(parents=True, exist_ok=True)
+        # Use a timezone-aware local-time timestamp: users expect the filename
+        # to match the wall clock on their machine, not UTC, and ruff DTZ005
+        # requires an explicit tz.
+        timestamp = dt.datetime.now(tz=dt.UTC).astimezone().strftime("%Y-%m-%d_%H-%M-%S-%f")
+        target_path = target_dir / f"missiondmx_visualizer_{timestamp}.png"
+        if not image.save(str(target_path), "PNG"):
+            logger.warning("Screenshot save failed: %s", target_path)
+            return
+        logger.info("Screenshot saved: %s", target_path)
 
     def _update_dmx_polling(self) -> None:
         """Poll Fish for DMX frames only while live mode is on AND the visualizer is visible."""

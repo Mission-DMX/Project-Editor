@@ -351,5 +351,11 @@ class TriggerMatrixEditor(QWidget):
 
     @override
     def minimumSizeHint(self) -> QSize:
-        """Minimum size hint."""
-        return QSize(self._event_name_width + 5 * self._cell_width, self._header_height + 3 * self._cell_height)
+        """Report the natural content size as the minimum.
+
+        The painter draws all configured cells at fixed cell sizes, so any layout-driven shrinkage
+        below this size would crop the matrix rather than compressing it. Returning the full
+        content size as the minimum lets a hosting ``QScrollArea`` (with ``setWidgetResizable(True)``)
+        trigger scroll bars once the viewport is smaller than the matrix instead of clipping cells.
+        """
+        return self.sizeHint()

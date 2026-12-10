@@ -26,6 +26,13 @@ class MovingHead(StageObject):
 
     PAN_AXIS = (0.0, 1.0, 0.0)
     TILT_AXIS = (1.0, 0.0, 0.0)
+    # The ``movinghead.glb`` rest pose has the beam pointing at world +Y. A 270° tilt
+    # sweep must cover the *upper* arc — the missing 90° is the slice blocked by the
+    # fixture's own base. Offsetting by 225° (= -135°) places the midpoint of the
+    # 0..270 range (tilt=135°) at straight up, so the extremes (tilt=0, tilt=270)
+    # fall 45° below horizontal on either side instead of passing through the base.
+    # Rendering compensation only — never applied to ``self.tilt`` or serialized.
+    TILT_RENDER_OFFSET_DEG = 225.0
 
     def __init__(
         self,
@@ -85,7 +92,10 @@ class MovingHead(StageObject):
         """Axis-angle overrides for pan and tilt: ``{node: (ax, ay, az, deg)}``."""
         return {
             MovingHead.PAN_NODE_NAME: (*MovingHead.PAN_AXIS, float(self.pan)),
-            MovingHead.TILT_NODE_NAME: (*MovingHead.TILT_AXIS, float(self.tilt)),
+            MovingHead.TILT_NODE_NAME: (
+                *MovingHead.TILT_AXIS,
+                float(self.tilt) + MovingHead.TILT_RENDER_OFFSET_DEG,
+            ),
         }
 
     def _has_movement_dimmer(self) -> bool:
@@ -173,7 +183,25 @@ class MovingHead(StageObject):
 
         if loaded_device_config and "movement" in loaded_device_config:
             dc = loaded_device_config
-            if "pan_tilt_range" not in dc["movement"]:
+            stored_range = dc["movement"].get("pan_tilt_range")
+            # Treat as absent and substitute the OFL-aligned default when the stored
+            # value is one of:
+            #   * None (field never written);
+            #   * a 2-tuple (pan_span, tilt_span) legacy span form — assumed 0-centred,
+            #     wrong for asymmetric OFL ranges (e.g. Hero Spot 230: pan 0..540,
+            #     tilt 0..260);
+            #   * the previous 4-tuple symmetric default (-270, 270, -135, 135), saved
+            #     by editor versions that used the pre-bugfix convention (DMX midpoint
+            #     at angle 0); the new convention is pan 0..540, tilt 0..270 with
+            #     DMX 0 = parked.
+            # Stages bound to an OFL fixture then pick up the OFL-derived range via
+            # the visualizer widget's refresh pass.
+            if stored_range is None or (
+                isinstance(stored_range, (list, tuple)) and len(stored_range) == 2
+            ) or (
+                isinstance(stored_range, (list, tuple)) and len(stored_range) == 4
+                and tuple(float(v) for v in stored_range) == (-270.0, 270.0, -135.0, 135.0)
+            ):
                 from model.visualizer.dmx.dmx_parser import default_pan_tilt_range
 
                 dc["movement"]["pan_tilt_range"] = default_pan_tilt_range()
@@ -193,8 +221,13 @@ class MovingHead(StageObject):
             # The colour comes from any mapped colour role OR a configured wheel —
             # all three need the beam colour reset to black until the first DMX
             # frame arrives so stale values from the yaml don't leak through.
+            from model.visualizer.dmx.dmx_parser import normalise_color_mapping
+
+            # Colour mapping is now ``{role: list[int]}``; normalise legacy int-per-role
+            # configs so a non-empty list for any colour role still triggers the reset.
+            normalised_col_map = normalise_color_mapping(col_map)
             has_color = any(
-                col_map.get(role, -1) >= 0 for role in ("red", "green", "blue", "white", "amber", "uv")
+                normalised_col_map.get(role) for role in ("red", "green", "blue", "white", "amber", "uv")
             ) or bool((loaded_device_config.get("color") or {}).get("wheel"))
             if has_dimmer:
                 # Dimmer channel mapped: open until the first movement frame arrives.

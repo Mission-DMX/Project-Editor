@@ -1,4 +1,4 @@
-"""Definition of a single logging item in logging Widget"""
+"""Definition of a single logging item in logging Widget."""
 from PySide6 import QtCore, QtWidgets
 from PySide6.QtWidgets import QTreeWidget, QTreeWidgetItem
 
@@ -8,10 +8,11 @@ from .search import Operation, Search
 
 
 class LoggingItemWidget(QtWidgets.QTreeWidgetItem):
-    """Widget of a single logging item"""
+    """Widget of a single logging item."""
 
     def __init__(self, parent: QTreeWidget, message: dict, level: str, visible: bool,
                  visible_change: QtCore.Signal(str, bool)) -> None:
+        """Populate the tree item from ``message`` and wire visibility to ``visible_change``."""
         super().__init__(parent)
         visible_change.connect(self._level_visible_change)
         self._content: dict = message
@@ -24,19 +25,21 @@ class LoggingItemWidget(QtWidgets.QTreeWidgetItem):
             self.addChild(QTreeWidgetItem([key, str(value)]))
 
         message_text = message["message"]
+        self._fish_dialog: FishExceptionsDialog | None = None
         for key in error_dict:
             if key in message_text:
-                tmp = message_text.split("Logs:\n")[1].split("Reason: ")
-                log: str = tmp[0]
-                tmp = tmp[1].split("Possible causes: ")
-                reason: str = tmp[0]
-                causes: str = tmp[1] if len(tmp) > 1 else "No more info"
-                ex = FishExceptionsDialog(log, reason, causes)
-                ex.exec()
+                # Fish embeds "Reason:" inside per-scene E003/E004 lines, so a naive
+                # ``split("Reason: ")`` strips SCENE_ID: into one half and TYPE: markers
+                # into the other, which breaks diagnostics parsing. Hand the whole
+                # post-"Logs:\n" content through as ``raw_log`` and let the dialog's
+                # parser extract per-filter errors.
+                raw_log = message_text.split("Logs:\n", 1)[1]
+                self._fish_dialog = FishExceptionsDialog(raw_log, "", "")
+                self._fish_dialog.open()
                 break
 
     def _level_visible_change(self, level: tuple[str, bool]) -> None:
-        """change the visibility of a logging item by level"""
+        """Change the visibility of a logging item by level."""
         if self._level == level[0]:
             self._possible_visible = level[1]
             if not self._possible_visible:
@@ -45,7 +48,7 @@ class LoggingItemWidget(QtWidgets.QTreeWidgetItem):
                 self.setHidden(False)  # TODO eigentlich search
 
     def search(self, search: list[Search]) -> None:
-        """hide all not feasible items"""
+        """Hide all not feasible items."""
         visible = self._possible_visible
         if visible:
             for entry in search:

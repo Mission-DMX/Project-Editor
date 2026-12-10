@@ -111,12 +111,24 @@ class Broadcaster(QtCore.QObject, metaclass=QObjectSingletonMeta):
     desk_media_scrub_released: QtCore.Signal = QtCore.Signal()
     desk_f_key_pressed: QtCore.Signal = QtCore.Signal(int)
     desk_enter_pressed: QtCore.Signal = QtCore.Signal()
+    desk_latch_pressed: QtCore.Signal = QtCore.Signal()
+    desk_goto_pressed: QtCore.Signal = QtCore.Signal()
+    desk_goto_released: QtCore.Signal = QtCore.Signal()
+    desk_alt_pressed: QtCore.Signal = QtCore.Signal()
+    desk_alt_released: QtCore.Signal = QtCore.Signal()
+    desk_touch_pressed: QtCore.Signal = QtCore.Signal()
+    desk_arrow_pressed: QtCore.Signal = QtCore.Signal(str)
+    desk_cancel_pressed: QtCore.Signal = QtCore.Signal()
+    desk_shift_pressed: QtCore.Signal = QtCore.Signal()
 
     handle_joystick_event: QtCore.Signal = QtCore.Signal(object, float, bool)
     joystick_selected_event: QtCore.Signal = QtCore.Signal(object)
     #################################################################
     update_filter_parameter: QtCore.Signal = QtCore.Signal(proto.FilterMode_pb2.update_parameter)
     active_scene_switched: QtCore.Signal = QtCore.Signal(int)
+    navigate_to_filter_in_editor: QtCore.Signal = QtCore.Signal(int, str)
+    """Signal supplied with (scene_id, filter_id) to open the editor tab for the containing
+    FilterPage, select the filter node and zoom the viewport onto it."""
     switched_gui_wait_mode: QtCore.Signal = QtCore.Signal(bool)
     """Signal is supplied with true if the state is now in wait mode."""
     #################################################################
