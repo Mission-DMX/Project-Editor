@@ -714,7 +714,7 @@ def send_independent_update_msg(update_from_gui: bool) -> None:
 
 
 def commit_all_bank_sets() -> None:
-    """Update all linked columns.
+    """Update all linked columns against the current fish connector.
 
     This is useful when reconnecting to Fish, as its state is unknown at this point.
     """
@@ -725,3 +725,18 @@ def commit_all_bank_sets() -> None:
             bank_set_for_activation = bs
     if bank_set_for_activation:
         bank_set_for_activation.activate()
+
+
+def commit_all_bank_sets_to(network_manager: NetworkManager) -> None:
+    """Replay every bank set against ``network_manager`` without touching the singleton.
+
+    Used by the visualizer-owned preview fish to seed its sandbox with the desk
+    state currently in effect on the live fish. The fish-connector swap is
+    reverted via ``try/finally`` even if a bank set raises during the replay.
+    """
+    previous = BankSet._fish_connector
+    BankSet._fish_connector = network_manager
+    try:
+        commit_all_bank_sets()
+    finally:
+        BankSet._fish_connector = previous

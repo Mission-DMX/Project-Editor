@@ -131,6 +131,15 @@ class Broadcaster(QtCore.QObject, metaclass=QObjectSingletonMeta):
     FilterPage, select the filter node and zoom the viewport onto it."""
     switched_gui_wait_mode: QtCore.Signal = QtCore.Signal(bool)
     """Signal is supplied with true if the state is now in wait mode."""
+    update_parameter_queued: QtCore.Signal = QtCore.Signal(proto.FilterMode_pb2.update_parameter)
+    """Emitted by the live NetworkManager whenever send_gui_update_to_fish buffers
+    a filter-parameter update into the readymode queue. The visualizer-owned
+    shadow fish subscribes to this and forwards the message to its private
+    network manager so the preview reflects staged changes in real time."""
+    visualizer_source_changed: QtCore.Signal = QtCore.Signal(str)
+    """Status of the visualizer's DMX feed. Values: ``"live"`` (default),
+    ``"shadow_starting"``, ``"shadow"``, ``"shadow_failed"``. Drives the
+    status-bar indicator."""
     #################################################################
     select_column_id: QtCore.Signal = QtCore.Signal(str)
     log_message: QtCore.Signal = QtCore.Signal(str)

@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from PySide6.QtWidgets import QWidget
 
     import proto.DirectMode_pb2
+    from controller.network import NetworkManager
     from model import BoardConfiguration
     from model.ofl.fixture import UsedFixture
     from model.visualizer.stage.stage_config import StageConfig
@@ -263,6 +264,7 @@ class DmxParser(QtCore.QObject):
         self._board_config = board_configuration
         self._broadcaster = Broadcaster()
         self._enabled = True
+        self._shadow_source: NetworkManager | None = None
 
         try:
             self._broadcaster.dmx_from_fish.connect(self._on_dmx)
@@ -274,6 +276,35 @@ class DmxParser(QtCore.QObject):
         self._poll_timer.setInterval(22)
         self._poll_timer.timeout.connect(self._request_dmx)
         self._poll_timer.start()
+
+    def set_shadow_source(self, network_manager: NetworkManager | None) -> None:
+        """Redirect the DMX feed to a per-instance NetworkManager, or restore the live feed.
+
+        While a shadow is active, the global ``Broadcaster.dmx_from_fish`` (fed by
+        the live fish) is muted for this parser and the shadow instance's own
+        ``dmx_from_fish`` signal is used instead. Polling is similarly routed
+        directly to the shadow so the live fish is not asked for frames the
+        visualizer no longer consumes.
+        """
+        if network_manager is self._shadow_source:
+            return
+        if self._shadow_source is not None:
+            try:
+                self._shadow_source.dmx_from_fish.disconnect(self._on_dmx)
+            except (RuntimeError, TypeError):
+                pass
+        self._shadow_source = network_manager
+        if network_manager is None:
+            try:
+                self._broadcaster.dmx_from_fish.connect(self._on_dmx)
+            except Exception as e:
+                logger.warning("Could not reconnect live DMX feed: %s", e)
+        else:
+            try:
+                self._broadcaster.dmx_from_fish.disconnect(self._on_dmx)
+            except (RuntimeError, TypeError):
+                pass
+            network_manager.dmx_from_fish.connect(self._on_dmx)
 
     @property
     def enabled(self) -> bool:
@@ -297,7 +328,10 @@ class DmxParser(QtCore.QObject):
             return
         try:
             for universe in self._board_config.universes:
-                self._broadcaster.send_request_dmx_data.emit(universe)
+                if self._shadow_source is not None:
+                    self._shadow_source.request_dmx(universe)
+                else:
+                    self._broadcaster.send_request_dmx_data.emit(universe)
         except Exception as e:
             logger.exception("Could not send DMX request: %s", e)
 

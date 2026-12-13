@@ -331,6 +331,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._fish_connector.last_cycle_time_update.connect(self._update_last_cycle_time)
         status_bar.addWidget(self._last_cycle_time_widget)
 
+        self._status_visualizer_source = QtWidgets.QLabel("", status_bar)
+        self._status_visualizer_source.setVisible(False)
+        self._broadcaster.visualizer_source_changed.connect(self._on_visualizer_source_changed)
+        status_bar.addPermanentWidget(self._status_visualizer_source)
+
     def _proccess_status_listener(self) -> None:
         c, m = get_global_process_state()
         self._status_pbar.setVisible(c != m)
@@ -351,6 +356,24 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self._label_state_update.setText("Not Connected")
             self._last_cycle_time_widget.setVisible(False)
+
+    def _on_visualizer_source_changed(self, state: str) -> None:
+        """Reflect the visualizer's DMX feed origin in the status bar."""
+        if state == "shadow_starting":
+            self._status_visualizer_source.setText("Preview: starting…")
+            self._status_visualizer_source.setStyleSheet(style.LABEL_WARN)
+            self._status_visualizer_source.setVisible(True)
+        elif state == "shadow":
+            self._status_visualizer_source.setText("Preview: readymode")
+            self._status_visualizer_source.setStyleSheet(style.LABEL_OKAY)
+            self._status_visualizer_source.setVisible(True)
+        elif state == "shadow_failed":
+            self._status_visualizer_source.setText("Preview: unavailable")
+            self._status_visualizer_source.setStyleSheet(style.LABEL_ERROR)
+            self._status_visualizer_source.setVisible(True)
+        else:
+            self._status_visualizer_source.clear()
+            self._status_visualizer_source.setVisible(False)
 
     def _update_last_cycle_time(self, new_value: int) -> None:
         """Update plot of fish last cycle Time."""

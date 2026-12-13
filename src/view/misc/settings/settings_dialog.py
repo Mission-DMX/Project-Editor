@@ -8,7 +8,9 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QFormLayout,
+    QHBoxLayout,
     QLineEdit,
     QPushButton,
     QSpinBox,
@@ -102,6 +104,22 @@ class SettingsDialog(QDialog):
             "(X-Touch alone = 8, X-Touch + extender = 16, headless setups = 0)."
         )
         editor_layout.addRow("General purpose fader columns per bank", self._column_count_cbox)
+
+        self._fish_binary_path_tb = QLineEdit(self._editor_tab)
+        self._fish_binary_path_tb.setToolTip(
+            "Absolute path to the fish binary used by the visualizer to spawn a headless "
+            "preview instance while readymode is active. Leave empty to disable the preview."
+        )
+        fish_path_row = QWidget(self._editor_tab)
+        fish_path_row_layout = QHBoxLayout()
+        fish_path_row_layout.setContentsMargins(0, 0, 0, 0)
+        fish_path_row_layout.addWidget(self._fish_binary_path_tb, 1)
+        browse_btn = QPushButton("Browse…", fish_path_row)
+        browse_btn.clicked.connect(self._browse_for_fish_binary)
+        fish_path_row_layout.addWidget(browse_btn)
+        fish_path_row.setLayout(fish_path_row_layout)
+        editor_layout.addRow("Headless fish binary", fish_path_row)
+
         self._editor_tab.setLayout(editor_layout)
         self._category_tab_bar.addTab(self._editor_tab, "Editor")
 
@@ -158,6 +176,7 @@ class SettingsDialog(QDialog):
         if startup_value not in ("console", "editor"):
             startup_value = "console"
         self._startup_tab_cbox.setCurrentIndex(max(self._startup_tab_cbox.findData(startup_value), 0))
+        self._fish_binary_path_tb.setText(get_user_default("editor", "fish_binary_path", "") or "")
 
     def apply(self) -> None:
         """Apply the current dialed in settings."""
@@ -179,6 +198,7 @@ class SettingsDialog(QDialog):
             "true" if self._remote_cli_port_cb.isChecked() else "false",
         )
         set_user_default("general", "startup_tab", str(self._startup_tab_cbox.currentData()))
+        set_user_default("editor", "fish_binary_path", self._fish_binary_path_tb.text().strip())
         update_window_count(self._show_ui_window_count_tb.value(), self._show)
 
     def _ok_button_pressed(self) -> None:
@@ -187,6 +207,14 @@ class SettingsDialog(QDialog):
 
     def _cancle_button_pressed(self) -> None:
         self.reject()
+
+    def _browse_for_fish_binary(self) -> None:
+        current = self._fish_binary_path_tb.text().strip()
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Select fish binary", current or "", "Executables (*);;All files (*)",
+        )
+        if path:
+            self._fish_binary_path_tb.setText(path)
 
     def _set_all_as_default(self) -> None:
         set_user_default("play", "default_main_brightness", str(self._default_main_brightness_tb.value()))
@@ -201,6 +229,7 @@ class SettingsDialog(QDialog):
             "general_purpose_fader_column_count",
             self._column_count_cbox.currentText(),
         )
+        set_user_default("editor", "fish_binary_path", self._fish_binary_path_tb.text().strip())
         original = self._set_default_btn.text()
         self._set_default_btn.setText("Saved")
         QTimer.singleShot(1500, lambda: self._set_default_btn.setText(original))

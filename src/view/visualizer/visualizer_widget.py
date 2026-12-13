@@ -14,6 +14,8 @@ from typing import TYPE_CHECKING, Any, override
 
 from PySide6 import QtCore, QtWidgets
 
+from controller.network import NetworkManager
+from controller.visualizer_fish_monitor import VisualizerFishMonitor
 from model.broadcaster import Broadcaster
 from model.visualizer.dmx.dmx_parser import (
     ColorRole,
@@ -271,6 +273,13 @@ class StageVisualizerWidget(QtWidgets.QSplitter):
 
         self._broadcaster.application_closing.connect(self._on_app_closing)
 
+        # Preview fish: a headless fish subprocess the visualizer owns while
+        # readymode is active, so staged filter-parameter changes can be seen
+        # before the operator commits them to the live show.
+        self._preview_monitor = VisualizerFishMonitor(self)
+        self._preview_monitor.state_changed.connect(self._on_preview_state_changed)
+        self._broadcaster.switched_gui_wait_mode.connect(self._on_wait_mode_changed)
+
         self._save_timer = QtCore.QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(500)
@@ -291,6 +300,10 @@ class StageVisualizerWidget(QtWidgets.QSplitter):
         """Start DMX polling once the visualizer becomes visible."""
         super().showEvent(event)
         self._update_dmx_polling()
+        # Catch the "readymode entered while tab was hidden, now the operator
+        # is bringing the visualizer forward" flow: start the preview now.
+        if NetworkManager().in_readymode and self._preview_monitor.state in ("idle", "stopped", "failed"):
+            self._start_preview()
 
     @override
     def hideEvent(self, event: QtGui.QHideEvent) -> None:
@@ -301,6 +314,50 @@ class StageVisualizerWidget(QtWidgets.QSplitter):
     def _on_app_closing(self) -> None:
         """Flush pending debounced saves when the application shuts down."""
         self._save_stage()
+        # Make sure the preview subprocess dies with the editor even if the
+        # operator never explicitly leaves readymode.
+        self._preview_monitor.stop()
+
+    @override
+    def closeEvent(self, event: Any) -> None:
+        """Tear down the preview fish when the visualizer widget is destroyed."""
+        self._preview_monitor.stop()
+        super().closeEvent(event)
+
+    def _on_wait_mode_changed(self, in_wait_mode: bool) -> None:
+        """Start / stop the preview fish in step with readymode."""
+        if in_wait_mode:
+            if not self.isVisible():
+                # Operator entered readymode without the visualizer open.
+                # The preview will spawn later if they bring the tab up
+                # while readymode is still active (see showEvent).
+                return
+            self._start_preview()
+        else:
+            self._preview_monitor.stop()
+            self._dmx_vis.set_shadow_source(None)
+
+    def _start_preview(self) -> None:
+        live = NetworkManager()
+        try:
+            brightness_default = int(
+                self._board_configuration.ui_hints.get("default_main_brightness") or "255"
+            )
+        except (TypeError, ValueError):
+            brightness_default = 255
+        self._preview_monitor.start(
+            self._board_configuration,
+            pinned_scene_id=live.current_active_scene_id,
+            main_brightness=brightness_default,
+        )
+
+    def _on_preview_state_changed(self, state: str) -> None:
+        """Flip the visualizer's DMX source to track the preview as it comes up."""
+        nm = self._preview_monitor.network_manager if state == "ready" else None
+        if state == "ready":
+            self._dmx_vis.set_shadow_source(nm)
+        elif state in ("failed", "stopped"):
+            self._dmx_vis.set_shadow_source(None)
 
     def load_stage_file(self) -> None:
         """Opens a file dialog to query a stage file and loads it."""
