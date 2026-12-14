@@ -1,0 +1,97 @@
+{
+  "name": "Circle",
+  "description": "Projects a true circle of radius `size` (same units as `distance`) onto a flat surface `distance` units away, with the circle centred directly in front of the fixture at ``(pan_center, tilt_center)``. One full rotation takes `seconds`. `pan_range_deg` / `tilt_range_deg` describe the fixture's full mechanical range (defaults to 540/270).",
+  "applies_for": "position",
+  "hints": [
+    {
+      "id": "seconds",
+      "type": "float",
+      "default": 10,
+      "min": 0.1
+    },
+    {
+      "id": "size",
+      "type": "float",
+      "default": 1,
+      "min": 0.0
+    },
+    {
+      "id": "distance",
+      "type": "float",
+      "default": 10,
+      "min": 0.1
+    },
+    {
+      "id": "pan_range_deg",
+      "type": "float",
+      "default": 540,
+      "min": 1
+    },
+    {
+      "id": "tilt_range_deg",
+      "type": "float",
+      "default": 270,
+      "min": 1
+    },
+    {
+      "id": "pan_center",
+      "type": "float",
+      "default": 0.5,
+      "min": 0.0,
+      "max": 1.0
+    },
+    {
+      "id": "tilt_center",
+      "type": "float",
+      "default": 0.5,
+      "min": 0.0,
+      "max": 1.0
+    }
+  ],
+  "kf_requests": [
+    {
+      "duration": "{{ [seconds - 0.025, 0.025] | max }}",
+      "channels": {
+        "pan_value": "{{ pan_center - 180.0 / pan_range_deg }}",
+        "pan_curvesel": "0",
+        "tilt_value": "{{ tilt_center + ((size / distance) | atan) * 180.0 / pi / tilt_range_deg }}",
+        "tilt_curvesel": "0"
+      },
+      "channel_transitions": {
+        "pan_value": "edg",
+        "tilt_value": "lin"
+      }
+    },
+    {
+      "duration": "0.025",
+      "channels": {
+        "pan_value": "{{ pan_center + 180.0 / pan_range_deg }}",
+        "pan_curvesel": "0",
+        "tilt_value": "{{ tilt_center + ((size / distance) | atan) * 180.0 / pi / tilt_range_deg }}",
+        "tilt_curvesel": "0"
+      },
+      "channel_transitions": {
+        "pan_value": "lin",
+        "tilt_value": "lin"
+      }
+    }
+  ],
+  "warnings": [
+    {
+      "when": "seconds > step_duration_seconds",
+      "message": "Full rotation takes {{ seconds }} s but the step is only {{ step_duration_seconds }} s; the circle will be cut short mid-trace."
+    },
+    {
+      "when": "360.0 / pan_range_deg > 1.0",
+      "message": "A full pan rotation needs {{ 360.0 / pan_range_deg * 100.0 | round(1) }}% of the DMX range but pan_range_deg = {{ pan_range_deg }} deg implies the fixture only has {{ pan_range_deg }} deg of mechanical travel (< 360); the circle cannot close and the fixture will hit a hard stop."
+    },
+    {
+      "when": "pan_center - 180.0 / pan_range_deg < 0.0 or pan_center + 180.0 / pan_range_deg > 1.0",
+      "message": "Pan centre ({{ pan_center }}) plus/minus 180 deg of rotation ({{ 180.0 / pan_range_deg | round(3) }} DMX) runs past the [0, 1] DMX range; shift pan_center or shorten the preset sweep."
+    },
+    {
+      "when": "tilt_center + ((size / distance) | atan) * 180.0 / pi / tilt_range_deg > 1.0",
+      "message": "Tilt centre ({{ tilt_center }}) plus the atan(size/distance) cone angle ({{ ((size / distance) | atan) * 180.0 / pi | round(1) }} deg) runs past the upper tilt limit; the beam will be clamped and the circle will be flattened on one side."
+    }
+  ]
+}

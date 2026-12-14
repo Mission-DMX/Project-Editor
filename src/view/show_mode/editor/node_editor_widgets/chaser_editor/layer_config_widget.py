@@ -25,6 +25,7 @@ from view.show_mode.editor.node_editor_widgets.chaser_editor._parameter_editors 
     AbsoluteNumParameter,
     ColorParameter,
     PercentNumParameter,
+    TimeMsParameter,
 )
 from view.show_mode.editor.node_editor_widgets.chaser_editor._variant_editor import VariantEditor
 from view.show_mode.editor.node_editor_widgets.chaser_editor.layer_list_item_widget import LayerListItemWidget
@@ -159,7 +160,7 @@ class ChaserLayerConfigWidget(QWidget):
         if len(layer.variant_template) > 0:
             layout.addWidget(VariantEditor(layer))
         for i, parameter_template in enumerate(layer.parameter_templates):
-            parameter_name, parameter_type, help_text = parameter_template
+            parameter_name, parameter_type, help_text, render_as_time = parameter_template
             if i > 0:
                 separator = QFrame()
                 separator.setFrameShape(QFrame.Shape.HLine)
@@ -169,6 +170,8 @@ class ChaserLayerConfigWidget(QWidget):
                 layout.addWidget(separator)
             if parameter_type == ParameterType.COLOR:
                 layout.addWidget(ColorParameter(parameter_name, help_text, i, layer, self._model))
+            elif parameter_type == ParameterType.NUMBER_ABSOLUTE and render_as_time:
+                layout.addWidget(TimeMsParameter(parameter_name, help_text, i, layer, self._model))
             elif parameter_type == ParameterType.NUMBER_ABSOLUTE:
                 layout.addWidget(AbsoluteNumParameter(parameter_name, help_text, i, layer, self._model))
             elif parameter_type == ParameterType.NUMBER_PERCENTAGE:

@@ -536,11 +536,17 @@ class BankSet:
             col.bank_set = self
         self.update()
 
-    def add_column_to_next_bank(self, f: DeskColumn) -> None:
-        """Add the provided column f to the last not full bank set."""
+    def add_column_to_next_bank(self, f: DeskColumn, max_columns_per_bank: int = 8) -> None:
+        """Add the provided column f to the last not full bank set.
+
+        ``max_columns_per_bank`` reflects the fish-connected hardware width
+        (typically 0, 8 or 16). When 0 the column is not added.
+        """
+        if max_columns_per_bank <= 0:
+            return
         if len(self.banks) == 0:
             self.add_bank(FaderBank())
-        if len(self.banks[-1].columns) >= 8:  # TODO query actual bank width
+        if len(self.banks[-1].columns) >= max_columns_per_bank:
             self.add_bank(FaderBank())
         self.banks[-1].add_column(f)
         f.bank_set = self
@@ -708,7 +714,7 @@ def send_independent_update_msg(update_from_gui: bool) -> None:
 
 
 def commit_all_bank_sets() -> None:
-    """Update all linked columns.
+    """Update all linked columns against the current fish connector.
 
     This is useful when reconnecting to Fish, as its state is unknown at this point.
     """
@@ -719,3 +725,18 @@ def commit_all_bank_sets() -> None:
             bank_set_for_activation = bs
     if bank_set_for_activation:
         bank_set_for_activation.activate()
+
+
+def commit_all_bank_sets_to(network_manager: NetworkManager) -> None:
+    """Replay every bank set against ``network_manager`` without touching the singleton.
+
+    Used by the visualizer-owned preview fish to seed its sandbox with the desk
+    state currently in effect on the live fish. The fish-connector swap is
+    reverted via ``try/finally`` even if a bank set raises during the replay.
+    """
+    previous = BankSet._fish_connector
+    BankSet._fish_connector = network_manager
+    try:
+        commit_all_bank_sets()
+    finally:
+        BankSet._fish_connector = previous

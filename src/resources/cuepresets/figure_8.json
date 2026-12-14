@@ -1,0 +1,113 @@
+{
+  "name": "Figure 8",
+  "description": "Projects a horizontal figure 8 (Gerono lemniscate, infinity symbol) of apparent radius `size` (same units as `distance`) onto a surface `distance` units away. One full trace takes `seconds`. Use e.g. `tilt_center = 1.0` to project onto the ceiling, or `pan_center = 0.0` / `1.0` to aim at an opposite side wall.",
+  "applies_for": "position",
+  "hints": [
+    {
+      "id": "seconds",
+      "type": "float",
+      "default": 10,
+      "min": 0.1
+    },
+    {
+      "id": "size",
+      "type": "float",
+      "default": 1,
+      "min": 0.0
+    },
+    {
+      "id": "distance",
+      "type": "float",
+      "default": 10,
+      "min": 0.1
+    },
+    {
+      "id": "pan_range_deg",
+      "type": "float",
+      "default": 540,
+      "min": 1
+    },
+    {
+      "id": "tilt_range_deg",
+      "type": "float",
+      "default": 270,
+      "min": 1
+    },
+    {
+      "id": "pan_center",
+      "type": "float",
+      "default": 0.5,
+      "min": 0.0,
+      "max": 1.0
+    },
+    {
+      "id": "tilt_center",
+      "type": "float",
+      "default": 0.5,
+      "min": 0.0,
+      "max": 1.0
+    }
+  ],
+  "kf_requests": [
+    {
+      "duration": "{{ [seconds - 0.025, 0.025] | max }}",
+      "channels": {
+        "pan_value": "0.0",
+        "pan_curvesel": "1",
+        "pan_factor_inner": "360",
+        "pan_factor_outer": "{{ ([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / pan_range_deg }}",
+        "pan_phase": "0.0",
+        "pan_offset": "{{ pan_center }}",
+        "tilt_value": "0.0",
+        "tilt_curvesel": "1",
+        "tilt_factor_inner": "720",
+        "tilt_factor_outer": "{{ ([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / tilt_range_deg }}",
+        "tilt_phase": "0.0",
+        "tilt_offset": "{{ tilt_center }}"
+      },
+      "channel_transitions": {
+        "pan_value": "edg",
+        "tilt_value": "edg"
+      }
+    },
+    {
+      "duration": "0.025",
+      "channels": {
+        "pan_value": "1.0",
+        "pan_curvesel": "1",
+        "pan_factor_inner": "360",
+        "pan_factor_outer": "{{ ([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / pan_range_deg }}",
+        "pan_phase": "0.0",
+        "pan_offset": "{{ pan_center }}",
+        "tilt_value": "1.0",
+        "tilt_curvesel": "1",
+        "tilt_factor_inner": "720",
+        "tilt_factor_outer": "{{ ([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / tilt_range_deg }}",
+        "tilt_phase": "0.0",
+        "tilt_offset": "{{ tilt_center }}"
+      },
+      "channel_transitions": {
+        "pan_value": "lin",
+        "tilt_value": "lin"
+      }
+    }
+  ],
+  "warnings": [
+    {
+      "when": "seconds > step_duration_seconds",
+      "message": "Full trace takes {{ seconds }} s but the step is only {{ step_duration_seconds }} s; the figure 8 will be cut short mid-trace."
+    },
+    {
+      "when": "size * 57.2958 / distance > ([pan_range_deg / 2, tilt_range_deg / 2] | min)",
+      "message": "Requested apparent size ({{ (size * 57.2958 / distance) | round(1) }} deg) exceeds half the fixture's smaller mechanical range ({{ ([pan_range_deg / 2, tilt_range_deg / 2] | min) | round(1) }} deg); the figure 8 will be clamped to the mechanical limit and lose its proportions."
+    },
+    {
+      "when": "pan_center + ([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / pan_range_deg > 1.0 or pan_center - ([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / pan_range_deg < 0.0",
+      "message": "Pan centre ({{ pan_center }}) combined with the figure amplitude pushes the fixture past its pan mechanical limit; one side will be clamped."
+    },
+    {
+      "when": "tilt_center + ([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / tilt_range_deg > 1.0 or tilt_center - ([size * 57.2958 / distance, pan_range_deg / 2, tilt_range_deg / 2] | min) / tilt_range_deg < 0.0",
+      "message": "Tilt centre ({{ tilt_center }}) combined with the figure amplitude pushes the fixture past its tilt mechanical limit; one side will be clamped."
+    }
+  ]
+}

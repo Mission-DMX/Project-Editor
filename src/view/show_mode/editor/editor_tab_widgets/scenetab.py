@@ -44,6 +44,11 @@ class SceneTabWidget(QWidget):
         """
         return self._scene
 
+    @property
+    def node_editor_widget(self) -> NodeEditorWidget:
+        """The node editor hosting the flowchart for this tab."""
+        return self._node_editor_widget
+
     def refresh(self) -> None:
         """Reload the filter page shown by this tab from the model."""
         self._node_editor_widget.refresh()

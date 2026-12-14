@@ -50,6 +50,7 @@ if __name__ == "__main__":
 
     import style
     from controller.cli.remote_control_port import RemoteCLIServer
+    from controller.file.user_defaults import get_user_default
     from controller.joystick.joystick_handling import JoystickHandler
     from gl_init import opengl_context_init
     opengl_context_init()
@@ -125,8 +126,11 @@ if __name__ == "__main__":
         # TODO open a new MainWindow if the user clicks new from the window menu
         widget = MainWindow()
         widget.showMaximized()
+        widget.apply_startup_tab()
 
-        cli_server = RemoteCLIServer(widget.show_configuration, widget.fish_connector)
+        cli_server = None
+        if str(get_user_default("play", "remote_control_port_enabled", "false")).lower() == "true":
+            cli_server = RemoteCLIServer(widget.show_configuration, widget.fish_connector)
         application.processEvents(QEventLoop.ProcessEventsFlag.AllEvents)
         if len(sys.argv) > 1:
             show_file_path = sys.argv[1]
@@ -139,7 +143,8 @@ if __name__ == "__main__":
                 logger.warning("Failed to open show file '%s' as it does not seam to be a file.", show_file_path)
         splashscreen.finish(widget)
         return_code = application.exec()
-        cli_server.stop()
+        if cli_server is not None:
+            cli_server.stop()
         sys.exit(return_code)
 
     # Only start if __main__

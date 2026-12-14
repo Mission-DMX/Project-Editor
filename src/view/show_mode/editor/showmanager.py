@@ -5,11 +5,15 @@ Usage (where self is a QWidget and board_configuration is a BoardConfiguration):
     self.addWidget(node_editor)
 
 """
+from logging import getLogger
+
+from PySide6.QtCore import QTimer
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QInputDialog, QSplitter, QTabBar, QTabWidget, QWidget
 
 from controller.file.transmitting_to_fish import transmit_to_fish
 from model.board_configuration import BoardConfiguration, Broadcaster, Scene
+from model.filter import Filter
 from model.scene import FilterPage
 from view.show_mode.editor.editor_tab_widgets.scenetab import SceneTabWidget
 from view.show_mode.editor.editor_tab_widgets.ui_widget_editor.scene_ui_page_editor_widget import (
@@ -20,6 +24,27 @@ from .editing_utils import add_scene_to_show
 from .editor_tab_widgets.bankset_tab import BankSetTabWidget
 from .editor_tab_widgets.dmx_default_value_editor import DMXDefaultValueEditorWidget
 from .show_browser.show_browser import ShowBrowser
+
+logger = getLogger(__name__)
+
+
+def _find_filter_page(scene: Scene, filter_obj: Filter) -> FilterPage | None:
+    """Walk the scene's page tree and return the page that contains ``filter_obj``."""
+
+    def walk(page: FilterPage) -> FilterPage | None:
+        if filter_obj in page.filters:
+            return page
+        for child in page.child_pages:
+            hit = walk(child)
+            if hit is not None:
+                return hit
+        return None
+
+    for page in scene.pages:
+        hit = walk(page)
+        if hit is not None:
+            return hit
+    return None
 
 
 class ShowEditorWidget(QSplitter):
@@ -74,6 +99,7 @@ class ShowEditorWidget(QSplitter):
         board_configuration.broadcaster.default_dmx_value_editor_opening_requested.connect(
             self._open_dmx_default_value_editor
         )
+        board_configuration.broadcaster.navigate_to_filter_in_editor.connect(self._navigate_to_filter)
 
     def _select_scene_to_be_removed(self) -> None:
         scene_index, ok_button_pressed = QInputDialog.getInt(self, "Remove a scene", "Scene index (0-index)")
@@ -112,7 +138,7 @@ class ShowEditorWidget(QSplitter):
         if page in self._opened_pages:
             for tab_index in range(self._open_page_tab_widget.count()):
                 tab = self._open_page_tab_widget.widget(tab_index)
-                if isinstance(tab, SceneTabWidget) and tab.scene == page:
+                if isinstance(tab, SceneTabWidget) and tab.filter_page == page:
                     self._open_page_tab_widget.setCurrentIndex(tab_index)
                     return tab
             return None
@@ -140,7 +166,7 @@ class ShowEditorWidget(QSplitter):
             return None
 
         self._opened_banksets.add(bankset)
-        tab = BankSetTabWidget(self._open_page_tab_widget, bankset)
+        tab = BankSetTabWidget(self._open_page_tab_widget, bankset, self._board_configuration)
         self._open_page_tab_widget.insertTab(
             self._open_page_tab_widget.tabBar().count() - 1,
             tab,
@@ -219,3 +245,66 @@ class ShowEditorWidget(QSplitter):
             s.human_readable_name + "/Defaults",
         )
         self._open_page_tab_widget.setCurrentWidget(tab)
+
+    def _navigate_to_filter(self, scene_id: int, filter_id: str) -> None:
+        """Open/switch to the tab containing the filter and focus the node."""
+        scene = self._board_configuration.get_scene_by_id(scene_id)
+        if scene is None:
+            logger.warning("Navigate requested for unknown scene_id=%d", scene_id)
+            return
+        filter_obj = scene.get_filter_by_id(filter_id)
+        if filter_obj is None:
+            logger.warning(
+                "Navigate requested for unknown filter_id=%r in scene %d", filter_id, scene_id,
+            )
+            return
+        page = _find_filter_page(scene, filter_obj)
+        if page is None:
+            logger.warning(
+                "Filter %r is in scene %d but not assigned to any FilterPage; "
+                "falling back to the first page -- navigation target may not render",
+                filter_id, scene_id,
+            )
+            page = scene.pages[0]
+        logger.info(
+            "Navigating to filter %r in scene %d via page %r", filter_id, scene_id, page.name,
+        )
+        self._broadcaster.view_to_file_editor.emit()
+        tab = self._add_scene_tab(page)
+        if tab is None:
+            logger.warning(
+                "Navigate requested for scene %d filter %r but no tab was returned",
+                scene_id, filter_id,
+            )
+            return
+        self._open_page_tab_widget.setCurrentWidget(tab)
+        QTimer.singleShot(0, lambda: self._focus_filter_node(tab, filter_id))
+
+    def _focus_filter_node(self, tab: SceneTabWidget, filter_id: str) -> None:
+        flowchart = tab.node_editor_widget.flowchart
+        nodes_dict = flowchart.nodes()
+        node = nodes_dict.get(filter_id)
+        if node is None:
+            logger.warning(
+                "Filter node %r not present in flowchart after tab open "
+                "(flowchart has %d nodes: %s%s)",
+                filter_id,
+                len(nodes_dict),
+                list(nodes_dict.keys())[:10],
+                " ..." if len(nodes_dict) > 10 else "",
+            )
+            return
+        graphics_item = node.graphicsItem()
+        node_view_rect = graphics_item.boundingRect().translated(graphics_item.pos())
+        logger.info(
+            "Focusing filter %r at view rect (x=%.1f, y=%.1f, w=%.1f, h=%.1f)",
+            filter_id,
+            node_view_rect.x(), node_view_rect.y(),
+            node_view_rect.width(), node_view_rect.height(),
+        )
+        view_box = flowchart.widget().viewBox()
+        view_box.scene().clearSelection()
+        graphics_item.setSelected(True)
+        margin = max(node_view_rect.width(), node_view_rect.height()) * 2
+        view_rect = node_view_rect.adjusted(-margin, -margin, margin, margin)
+        view_box.setRange(view_rect, padding=0)

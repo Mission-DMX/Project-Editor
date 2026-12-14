@@ -124,6 +124,10 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self._last_cycle_time = [0] * 45
         self._setup_menubar()
+        from view.show_mode.editor.node_editor_widgets.property_cue_editor.preset_editor.menu_integration import (
+            install_main_menu_entry,
+        )
+        install_main_menu_entry(self)
         self._setup_status_bar()
 
         self._broadcaster.view_to_console_mode.connect(lambda: self._to_widget(0))
@@ -162,6 +166,13 @@ class MainWindow(QtWidgets.QMainWindow):
     def fish_connector(self) -> NetworkManager:
         """NetworkManager."""
         return self._fish_connector
+
+    def apply_startup_tab(self) -> None:
+        """Switch to the user-configured startup tab. Console Mode is the default initial index."""
+        from controller.file.user_defaults import get_user_default
+
+        if get_user_default("general", "startup_tab", "console") == "editor":
+            self._broadcaster.view_to_file_editor.emit()
 
     def _to_widget(self, index: int) -> None:
         if self._widgets.currentIndex() == index:
@@ -230,7 +241,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 ("&Redo", None, "Shift+Z"),
             ],
             "Tools": [
-                # ("Scene Wizard", self._open_scene_setup_wizard, None),
+                ("Scene Wizard", self._open_scene_setup_wizard, None),
                 ("Patch Plan Export", self._open_patch_plan_export_dialog, None),
                 ("Asset Management", self._open_asset_mgmt_dialog, None),
                 ("---", None, None),
@@ -240,10 +251,12 @@ class MainWindow(QtWidgets.QMainWindow):
                 ("&About", self._open_about_window, None),
             ],
         }
+        self._top_menus: list[QtWidgets.QMenu] = []
         for name, entries in menus.items():
             menu: QtWidgets.QMenu = QtWidgets.QMenu(name, self.menuBar())
             self._add_entries_to_menu(menu, entries)
             self.menuBar().addAction(menu.menuAction())
+            self._top_menus.append(menu)
 
     def _start_connection(self) -> None:  # TODO rework to signals
         self._fish_connector.start(True)
@@ -318,6 +331,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._fish_connector.last_cycle_time_update.connect(self._update_last_cycle_time)
         status_bar.addWidget(self._last_cycle_time_widget)
 
+        self._status_visualizer_source = QtWidgets.QLabel("", status_bar)
+        self._status_visualizer_source.setVisible(False)
+        self._broadcaster.visualizer_source_changed.connect(self._on_visualizer_source_changed)
+        status_bar.addPermanentWidget(self._status_visualizer_source)
+
     def _proccess_status_listener(self) -> None:
         c, m = get_global_process_state()
         self._status_pbar.setVisible(c != m)
@@ -338,6 +356,24 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self._label_state_update.setText("Not Connected")
             self._last_cycle_time_widget.setVisible(False)
+
+    def _on_visualizer_source_changed(self, state: str) -> None:
+        """Reflect the visualizer's DMX feed origin in the status bar."""
+        if state == "shadow_starting":
+            self._status_visualizer_source.setText("Preview: starting…")
+            self._status_visualizer_source.setStyleSheet(style.LABEL_WARN)
+            self._status_visualizer_source.setVisible(True)
+        elif state == "shadow":
+            self._status_visualizer_source.setText("Preview: readymode")
+            self._status_visualizer_source.setStyleSheet(style.LABEL_OKAY)
+            self._status_visualizer_source.setVisible(True)
+        elif state == "shadow_failed":
+            self._status_visualizer_source.setText("Preview: unavailable")
+            self._status_visualizer_source.setStyleSheet(style.LABEL_ERROR)
+            self._status_visualizer_source.setVisible(True)
+        else:
+            self._status_visualizer_source.clear()
+            self._status_visualizer_source.setVisible(False)
 
     def _update_last_cycle_time(self, new_value: int) -> None:
         """Update plot of fish last cycle Time."""
@@ -461,6 +497,13 @@ class MainWindow(QtWidgets.QMainWindow):
     @override
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._close_now:
+            # L11: interrupt any lingering property-cue preview thread so
+            # Qt doesn't tear the main window down while a worker thread
+            # is still writing updates to the (soon-to-be-gone) scene.
+            from model.virtual_filters.property_cues.preview_runtime import (
+                shutdown_all_preview_threads,
+            )
+            shutdown_all_preview_threads()
             super().closeEvent(event)
             QApplication.processEvents()
             self._broadcaster.application_closing.emit()

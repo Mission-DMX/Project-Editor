@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QScrollArea
 
 from model import BoardConfiguration, Universe
 from model.broadcaster import Broadcaster
+from model.universe_address import describe_address, find_conflicting_universe
 from view.dialogs.universe_dialog import UniverseDialog
 from view.patch_view.patch_plan.patch_plan_widget import PatchPlanWidget
 
@@ -49,8 +50,13 @@ class PatchPlanSelector(QtWidgets.QTabWidget):
     def _generate_universe(self) -> None:
         """Add a new Universe to universe Selector."""
         dialog = UniverseDialog(self._board_configuration.next_universe_id(), self)
-        if dialog.exec():
-            Universe(dialog.output)
+        while dialog.exec():
+            conflict = find_conflicting_universe(self._board_configuration, dialog.output)
+            if conflict is None:
+                Universe(dialog.output)
+                return
+            self._warn_address_conflict(conflict, dialog.output)
+            dialog = UniverseDialog(dialog.output, self)
 
     @override
     def contextMenuEvent(self, event: QContextMenuEvent) -> None:
@@ -70,10 +76,31 @@ class PatchPlanSelector(QtWidgets.QTabWidget):
 
     def _rename_universe(self, index: int) -> None:
         universe_id = list(self._patch_planes.keys())[index]
-        dialog = UniverseDialog(self._board_configuration.universe(universe_id).universe_proto, self)
-        if dialog.exec():
-            self._board_configuration.universe(universe_id).universe_proto = dialog.output
-            self._broadcaster.send_universe.emit(self._board_configuration.universe(index))
+        universe = self._board_configuration.universe(universe_id)
+        dialog = UniverseDialog(universe.universe_proto, self)
+        while dialog.exec():
+            conflict = find_conflicting_universe(
+                self._board_configuration, dialog.output, ignore_universe_id=universe_id,
+            )
+            if conflict is None:
+                universe.universe_proto = dialog.output
+                self._broadcaster.send_universe.emit(universe)
+                return
+            self._warn_address_conflict(conflict, dialog.output)
+            dialog = UniverseDialog(dialog.output, self)
+
+    def _warn_address_conflict(
+        self, conflict: Universe, candidate_proto: object,
+    ) -> None:
+        QtWidgets.QMessageBox.warning(
+            self,
+            "Duplicate universe address",
+            (
+                f"The output address {describe_address(candidate_proto)} is already "
+                f"claimed by universe '{conflict.name}' (id {conflict.id}). "
+                "Pick a different address."
+            ),
+        )
 
     def _add_universe(self, universe: Universe) -> None:
         index = self.tabBar().count() - 1

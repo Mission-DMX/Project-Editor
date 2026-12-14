@@ -38,6 +38,7 @@ class ChaserApplyPresetUIWidget(UIWidget):
         widget.setLayout(layout)
         list_widget.setMinimumWidth(int(self.configuration.get("width") or "64"))
         list_widget.setMinimumHeight(int(self.configuration.get("height") or "64"))
+        widget.setFixedSize(layout.totalMinimumSize())
         return widget
 
     def _apply_preset_from_item(self, item: AnnotatedListWidgetItem) -> None:

@@ -158,12 +158,17 @@ class ParCan(StageObject):
         # Match MovingHead's behaviour of resetting DMX-controlled values so they
         # come from live data rather than stale state stored in the yaml.
         if obj.device_config:
+            from model.visualizer.dmx.dmx_parser import normalise_color_mapping
+
             dc = obj.device_config
             mv_map = dc.get("movement", {}).get("mapping", {})
             col_map = dc.get("color", {}).get("mapping", {})
             has_dimmer = mv_map.get("dimmer", -1) >= 0
+            # Colour mapping is now ``{role: list[int]}``; normalise legacy int-per-role
+            # configs so a non-empty list for any colour role still triggers the reset.
+            normalised_col_map = normalise_color_mapping(col_map)
             has_color = any(
-                col_map.get(role, -1) >= 0 for role in ("red", "green", "blue", "white", "amber", "uv")
+                normalised_col_map.get(role) for role in ("red", "green", "blue", "white", "amber", "uv")
             ) or bool((dc.get("color") or {}).get("wheel"))
             if has_dimmer:
                 obj.dimmer = 1.0

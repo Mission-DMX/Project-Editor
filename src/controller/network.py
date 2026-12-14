@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import math
 import queue
 import xml.etree.ElementTree as ET
 from logging import getLogger
 from typing import TYPE_CHECKING, Self
 
-import numpy as np
 from PySide6 import QtCore, QtNetwork
 from PySide6.QtCore import QTimer
 
@@ -21,7 +19,7 @@ import proto.RealTimeControl_pb2
 import proto.UniverseControl_pb2
 import varint
 import x_touch
-from model.broadcaster import Broadcaster, QObjectSingletonMeta
+from model.broadcaster import Broadcaster
 from model.filter import FilterTypeEnumeration
 
 if TYPE_CHECKING:
@@ -34,23 +32,86 @@ if TYPE_CHECKING:
 logger = getLogger(__name__)
 
 
-class NetworkManager(QtCore.QObject, metaclass=QObjectSingletonMeta):
-    """Handles connection to Fish."""
+class _VarintIncompleteError(Exception):
+    """Raised by :func:`_read_varint` when the buffer runs out mid-varint."""
 
+
+def _read_varint(buf: bytes, offset: int) -> tuple[int, int]:
+    """Read one little-endian protobuf-style varint starting at ``offset``.
+
+    Returns ``(value, bytes_consumed)``. Raises :class:`_VarintIncompleteError`
+    if ``buf`` ends before the varint's continuation bit clears (i.e.
+    the header is split across two socket reads). Raises
+    :class:`ValueError` if the varint would exceed the 10-byte cap
+    (indicating actual stream corruption rather than a chunk boundary).
+    """
+    value = 0
+    shift = 0
+    pos = offset
+    while True:
+        if pos >= len(buf):
+            raise _VarintIncompleteError
+        byte = buf[pos]
+        pos += 1
+        value |= (byte & 0x7F) << shift
+        if not (byte & 0x80):
+            return value, pos - offset
+        shift += 7
+        if shift >= 70:  # 10 bytes * 7 bits = 70; anything more is malformed
+            raise ValueError(f"varint overflow at offset {offset}")
+
+
+class NetworkManager(QtCore.QObject):
+    """Handles connection to Fish.
+
+    Two construction modes:
+
+    * ``NetworkManager()`` returns the shared singleton pointed at the
+      default live-fish socket (``/tmp/fish.sock``). Calling it repeatedly
+      is cheap; only the first call initialises state. Only the singleton
+      installs a ``_BroadcasterProxy`` that forwards its network-traffic
+      signals to the global ``Broadcaster`` -- keeping existing subscribers
+      that still listen on the broadcaster working unchanged.
+    * ``NetworkManager(socket="/path/to/sock")`` returns a *fresh* instance
+      bound to that socket, used by the visualizer-owned shadow (headless
+      preview fish). Shadow instances do not install the proxy, so their
+      traffic stays local to the owner and never mutates global state.
+    """
+
+    _singleton: Self | None = None
+
+    # Signals describing network traffic (per-instance).
     status_updated: QtCore.Signal = QtCore.Signal(str)
     last_cycle_time_update: QtCore.Signal = QtCore.Signal(int)
     run_mode_changed: QtCore.Signal = QtCore.Signal(int)
+    dmx_from_fish: QtCore.Signal = QtCore.Signal(proto.DirectMode_pb2.dmx_output)
+    connection_state_updated: QtCore.Signal = QtCore.Signal(bool)
+    active_scene_switched: QtCore.Signal = QtCore.Signal(int)
+    switched_gui_wait_mode: QtCore.Signal = QtCore.Signal(bool)
+    update_filter_parameter: QtCore.Signal = QtCore.Signal(proto.FilterMode_pb2.update_parameter)
+    fish_event_received: QtCore.Signal = QtCore.Signal(proto.Events_pb2.event)
+    event_sender_update: QtCore.Signal = QtCore.Signal(proto.Events_pb2.event_sender)
 
-    def __new__(cls) -> Self:
-        """Override __new__ for singleton behavior."""
-        if not hasattr(cls, "instance") or cls.instance is None:
-            cls.instance = super().__new__(cls)
-        return cls.instance
+    def __new__(cls, socket: str | None = None) -> Self:
+        """Return the singleton for no-arg calls, a fresh instance when a socket is given."""
+        if socket is None:
+            if cls._singleton is None:
+                cls._singleton = super().__new__(cls)
+            return cls._singleton
+        return super().__new__(cls)
 
-    def __init__(self) -> None:
+    def __init__(self, socket: str | None = None) -> None:
         """Network connection."""
+        if socket is None and getattr(self, "_initialized", False):
+            # Singleton re-entry: __init__ runs every __new__ call in Python; skip.
+            return
         super().__init__()
-        logger.info("generate new Network Manager")
+        self._initialized = True
+        self._is_singleton = socket is None
+        self._server_name = socket or "/tmp/fish.sock"  # noqa: S108 not security relevant
+        logger.info(
+            "generate new Network Manager (singleton=%s, socket=%s)", self._is_singleton, self._server_name,
+        )
         self._broadcaster: Broadcaster = Broadcaster()
         self._socket: QtNetwork.QLocalSocket = QtNetwork.QLocalSocket()
         self._message_queue: queue.Queue[tuple[bytes, proto.MessageTypes_pb2.MsgType]] = queue.Queue()
@@ -60,32 +121,52 @@ class NetworkManager(QtCore.QObject, metaclass=QObjectSingletonMeta):
         self._is_running: bool = False
         self._scene_switch_after_show_upload = False
         self._fish_status: str = ""
-        self._server_name = "/tmp/fish.sock"  # noqa: S108 not security relevant
         self._socket.stateChanged.connect(self._on_state_changed)
         self._socket.errorOccurred.connect(on_error)
         self._socket.readyRead.connect(self._on_ready_read)
 
-        self._broadcaster.send_universe.connect(self._generate_universe)
-        self._broadcaster.send_universe_value.connect(self._send_universe)
-        self._broadcaster.send_request_dmx_data.connect(self._react_request_dmx_data)
-        self._broadcaster.change_run_mode.connect(self.update_state)
-        self._broadcaster.request_main_brightness_fader_update.connect(self.set_main_brightness_fader_position)
-        self._broadcaster.view_to_file_editor.connect(
-            lambda: self.update_state(proto.RealTimeControl_pb2.RunMode.RM_FILTER),
-        )
-        self._broadcaster.view_to_show_player.connect(
-            lambda: self.update_state(proto.RealTimeControl_pb2.RunMode.RM_FILTER),
-        )
-        self._broadcaster.view_to_console_mode.connect(
-            lambda: self.update_state(proto.RealTimeControl_pb2.RunMode.RM_DIRECT),
-        )
+        if self._is_singleton:
+            # Only the singleton wires itself to the global editor-wide
+            # broadcaster. Shadow instances are driven by their owner via
+            # direct method calls -- they must not see editor-wide input
+            # events, otherwise a user action would be executed twice
+            # (once on live fish, once on the sandbox).
+            self._broadcaster.send_universe.connect(self._generate_universe)
+            self._broadcaster.send_universe_value.connect(self._send_universe)
+            self._broadcaster.send_request_dmx_data.connect(self._react_request_dmx_data)
+            self._broadcaster.change_run_mode.connect(self.update_state)
+            self._broadcaster.request_main_brightness_fader_update.connect(self.set_main_brightness_fader_position)
+            self._broadcaster.view_to_file_editor.connect(
+                lambda: self.update_state(proto.RealTimeControl_pb2.RunMode.RM_FILTER),
+            )
+            self._broadcaster.view_to_show_player.connect(
+                lambda: self.update_state(proto.RealTimeControl_pb2.RunMode.RM_FILTER),
+            )
+            self._broadcaster.view_to_console_mode.connect(
+                lambda: self.update_state(proto.RealTimeControl_pb2.RunMode.RM_DIRECT),
+            )
 
-        self._broadcaster.transmitting_show_file.connect(self.transmit_show_file)
-        self._broadcaster.change_active_scene.connect(self.enter_scene)
+            self._broadcaster.transmitting_show_file.connect(self.transmit_show_file)
+            self._broadcaster.change_active_scene.connect(self.enter_scene)
 
-        x_touch.XTouchMessages(self._broadcaster, self.button_msg_to_x_touch)
+            x_touch.XTouchMessages(self._broadcaster, self.button_msg_to_x_touch)
+
+            # Forward per-instance network-traffic signals to the global
+            # broadcaster for all existing subscribers that read from there.
+            self._broadcaster_proxy = _BroadcasterProxy(self, self._broadcaster)
+
         self._gui_update_ready_queue: list[proto.FilterMode_pb2.update_parameter] = []
         self._in_ready_wait_mode: bool = False
+        # Buffer for partial messages: ``readyRead`` can fire with less
+        # than one framing header's worth of bytes, and fish's 55 Hz
+        # state updates reliably straddle chunk boundaries once the
+        # scene is live. The previous implementation lost sync the
+        # first time that happened and interpreted every subsequent
+        # byte as a message type -- yielding the sporadic
+        # ``Received not implemented message type: 95 / 110 / ...``
+        # warnings and dropping the GUI connection for the rest of
+        # the show.
+        self._read_buffer: bytes = b""
 
     @property
     def is_running(self) -> bool:
@@ -97,7 +178,7 @@ class NetworkManager(QtCore.QObject, metaclass=QObjectSingletonMeta):
         if self._in_ready_wait_mode:
             return
         self._in_ready_wait_mode = True
-        self._broadcaster.switched_gui_wait_mode.emit(True)
+        self.switched_gui_wait_mode.emit(True)
         msg = proto.RealTimeControl_pb2.readymode_update()
         msg.cause = proto.RealTimeControl_pb2.ReadymodeUpdateCause.RUC_ENTERED
         self._enqueue_message(msg.SerializeToString(), proto.MessageTypes_pb2.MSGT_READYMODE_UPDATE)
@@ -113,7 +194,7 @@ class NetworkManager(QtCore.QObject, metaclass=QObjectSingletonMeta):
         """Abort the ready mode."""
         if self._in_ready_wait_mode:
             self._in_ready_wait_mode = False
-            self._broadcaster.switched_gui_wait_mode.emit(False)
+            self.switched_gui_wait_mode.emit(False)
             self._gui_update_ready_queue.clear()
             msg = proto.RealTimeControl_pb2.readymode_update()
             msg.cause = proto.RealTimeControl_pb2.ReadymodeUpdateCause.RUC_ABORTED
@@ -125,7 +206,7 @@ class NetworkManager(QtCore.QObject, metaclass=QObjectSingletonMeta):
         """Commit the ready mode."""
         if self._in_ready_wait_mode:
             self._in_ready_wait_mode = False
-            self._broadcaster.switched_gui_wait_mode.emit(False)
+            self.switched_gui_wait_mode.emit(False)
             for msg in self._gui_update_ready_queue:
                 self._send_with_format(msg.SerializeToString(), proto.MessageTypes_pb2.MSGT_UPDATE_PARAMETER)
             self._gui_update_ready_queue.clear()
@@ -153,9 +234,14 @@ class NetworkManager(QtCore.QObject, metaclass=QObjectSingletonMeta):
                 self._is_running = True
             else:
                 return
-            from model.control_desk import commit_all_bank_sets
+            if self._is_singleton:
+                # Shadow instances skip the global bank-set replay: their owner
+                # drives commit_all_bank_sets_to(self) explicitly as part of
+                # bootstrap, with the right ordering relative to show upload
+                # and scene entry.
+                from model.control_desk import commit_all_bank_sets
 
-            commit_all_bank_sets()
+                commit_all_bank_sets()
             if active:
                 self.push_messages()
 
@@ -179,6 +265,15 @@ class NetworkManager(QtCore.QObject, metaclass=QObjectSingletonMeta):
             )
 
             self._send_with_format(msg.SerializeToString(), proto.MessageTypes_pb2.MSGT_DMX_OUTPUT)
+
+    def request_dmx(self, universe: Universe) -> None:
+        """Ask fish to send the current DMX output for ``universe``.
+
+        Public wrapper used by consumers (notably the visualizer when it talks
+        to its private shadow NetworkManager directly, bypassing the global
+        broadcaster) to drive the polling path without re-emitting a signal.
+        """
+        self._react_request_dmx_data(universe)
 
     def _react_request_dmx_data(self, universe: Universe) -> None:
         """Send a request for DMX data of a universe.
@@ -236,17 +331,26 @@ class NetworkManager(QtCore.QObject, metaclass=QObjectSingletonMeta):
         self._message_queue.put((msg, msg_type))
 
     def _on_ready_read(self) -> None:
-        """Process incoming data."""
-        msg_bytes = self._socket.readAll()
-        while len(msg_bytes) > 0:
-            try:
-                msg_type = varint.decode_bytes(bytes(msg_bytes[0]))
-                msg_len = varint.decode_bytes(bytes(msg_bytes[1:]))
-            except EOFError:
-                self.disconnect()
-            start = 1 + math.ceil(np.log2(msg_len + 1) / 7)
-            msg = msg_bytes[start : start + msg_len]
-            msg_bytes = msg_bytes[start + msg_len :]
+        """Process incoming data.
+
+        Fish writes each message as ``varint(msg_type) + varint(msg_len) + body``
+        and emits one ``write_data`` call per message. On the Python side
+        ``QLocalSocket.readyRead`` can still deliver less than a full message
+        (or several messages concatenated) because the stream is coalesced by
+        the kernel. This loop keeps a persistent ``_read_buffer`` and decodes
+        however many complete messages it finds -- anything incomplete stays
+        in the buffer for the next ``readyRead``.
+        """
+        chunk = bytes(self._socket.readAll())
+        if not chunk:
+            return
+        self._read_buffer += chunk
+        while True:
+            parsed = self._try_parse_one_message(self._read_buffer)
+            if parsed is None:
+                break  # need more bytes to complete the next message
+            msg_type, msg, consumed = parsed
+            self._read_buffer = self._read_buffer[consumed:]
             try:
                 match msg_type:
                     case proto.MessageTypes_pb2.MSGT_CURRENT_STATE_UPDATE:
@@ -276,19 +380,19 @@ class NetworkManager(QtCore.QObject, metaclass=QObjectSingletonMeta):
                     case proto.MessageTypes_pb2.MSGT_UPDATE_PARAMETER:
                         message: proto.FilterMode_pb2.update_parameter = proto.FilterMode_pb2.update_parameter()
                         message.ParseFromString(bytes(msg))
-                        self._broadcaster.update_filter_parameter.emit(message)
+                        self.update_filter_parameter.emit(message)
                     case proto.MessageTypes_pb2.MSGT_DMX_OUTPUT:
                         message: proto.DirectMode_pb2.dmx_output = proto.DirectMode_pb2.dmx_output()
                         message.ParseFromString(bytes(msg))
-                        self._broadcaster.dmx_from_fish.emit(message)
+                        self.dmx_from_fish.emit(message)
                     case proto.MessageTypes_pb2.MSGT_EVENT_SENDER_UPDATE:
                         message: proto.Events_pb2.event_sender = proto.Events_pb2.event_sender()
                         message.ParseFromString(bytes(msg))
-                        self._broadcaster.event_sender_update.emit(message)
+                        self.event_sender_update.emit(message)
                     case proto.MessageTypes_pb2.MSGT_EVENT:
                         message: proto.Events_pb2.event_sender = proto.Events_pb2.event()
                         message.ParseFromString(bytes(msg))
-                        self._broadcaster.fish_event_received.emit(message)
+                        self.fish_event_received.emit(message)
                     case proto.MessageTypes_pb2.MSGT_READYMODE_UPDATE:
                         msg_p: proto.RealTimeControl_pb2.readymode_update = proto.RealTimeControl_pb2.readymode_update()
                         msg_p.ParseFromString(bytes(msg))
@@ -304,6 +408,27 @@ class NetworkManager(QtCore.QObject, metaclass=QObjectSingletonMeta):
             except Exception as e:
                 logger.exception("Failed to parse message.", exc_info=e, stack_info=True)
         self.push_messages()
+
+    @staticmethod
+    def _try_parse_one_message(buf: bytes) -> tuple[int, bytes, int] | None:
+        """Extract one complete fish message from ``buf``.
+
+        Returns ``(msg_type, body, bytes_consumed)`` when ``buf`` holds at
+        least one complete message, or ``None`` when the buffer ends
+        mid-framing-header or mid-body. Mid-varint reads raise no
+        exception: the caller keeps the buffer and waits for the next
+        chunk to arrive on ``readyRead``.
+        """
+        try:
+            msg_type, type_len = _read_varint(buf, 0)
+            msg_len, len_len = _read_varint(buf, type_len)
+        except _VarintIncompleteError:
+            return None
+        header_len = type_len + len_len
+        end = header_len + msg_len
+        if len(buf) < end:
+            return None
+        return msg_type, buf[header_len:end], end
 
     def _fish_update(self, msg: proto.RealTimeControl_pb2.current_state_update) -> None:
         """Return the current state of Fish.
@@ -323,7 +448,7 @@ class NetworkManager(QtCore.QObject, metaclass=QObjectSingletonMeta):
         if msg.current_scene != self._last_active_scene or self._scene_switch_after_show_upload:
             self._scene_switch_after_show_upload = False
             self._last_active_scene = msg.current_scene
-            self._broadcaster.active_scene_switched.emit(msg.current_scene)
+            self.active_scene_switched.emit(msg.current_scene)
 
     def _log_fish(self, msg: proto.RealTimeControl_pb2.long_log_update) -> None:
         """Handle long Log messages from Fish.
@@ -375,6 +500,10 @@ class NetworkManager(QtCore.QObject, metaclass=QObjectSingletonMeta):
                     self._broadcaster.view_to_color.emit()
                 case proto.Console_pb2.ButtonCode.BTN_SAVE_SAVE:
                     self._broadcaster.save_button_pressed.emit()
+                case proto.Console_pb2.ButtonCode.BTN_CANCEL_CANCEL:
+                    self._broadcaster.desk_cancel_pressed.emit()
+                case proto.Console_pb2.ButtonCode.BTN_SHIFT:
+                    self._broadcaster.desk_shift_pressed.emit()
                 case proto.Console_pb2.ButtonCode.BTN_PAN_EDITSHOW:
                     self._broadcaster.view_to_file_editor.emit()
                 case proto.Console_pb2.ButtonCode.BTN_EQ_SHOWUI:
@@ -392,12 +521,32 @@ class NetworkManager(QtCore.QObject, metaclass=QObjectSingletonMeta):
                     self._broadcaster.desk_f_key_pressed.emit(
                         int(msg.button) - int(proto.Console_pb2.ButtonCode.BTN_F1_F1)
                     )
+                case proto.Console_pb2.ButtonCode.BTN_LATCH:
+                    self._broadcaster.desk_latch_pressed.emit()
+                case proto.Console_pb2.ButtonCode.BTN_READOFF_GOTO:
+                    self._broadcaster.desk_goto_pressed.emit()
+                case proto.Console_pb2.ButtonCode.BTN_ALT:
+                    self._broadcaster.desk_alt_pressed.emit()
+                case proto.Console_pb2.ButtonCode.BTN_TOUCH:
+                    self._broadcaster.desk_touch_pressed.emit()
+                case proto.Console_pb2.ButtonCode.BTN_UP_UP:
+                    self._broadcaster.desk_arrow_pressed.emit("up")
+                case proto.Console_pb2.ButtonCode.BTN_DOWN_DOWN:
+                    self._broadcaster.desk_arrow_pressed.emit("down")
+                case proto.Console_pb2.ButtonCode.BTN_LEFT_LEFT:
+                    self._broadcaster.desk_arrow_pressed.emit("left")
+                case proto.Console_pb2.ButtonCode.BTN_RIGHT_RIGHT:
+                    self._broadcaster.desk_arrow_pressed.emit("right")
                 case _:
                     pass
         else:
             match msg.button:
                 case proto.Console_pb2.ButtonCode.BTN_SCRUB_JOGWHEELMODESWITCH:
                     self._broadcaster.desk_media_scrub_released.emit()
+                case proto.Console_pb2.ButtonCode.BTN_READOFF_GOTO:
+                    self._broadcaster.desk_goto_released.emit()
+                case proto.Console_pb2.ButtonCode.BTN_ALT:
+                    self._broadcaster.desk_alt_released.emit()
                 case _:
                     pass
 
@@ -425,7 +574,7 @@ class NetworkManager(QtCore.QObject, metaclass=QObjectSingletonMeta):
     def _on_state_changed(self) -> None:
         """Start or stop sending messages when the connection state changes."""
         try:
-            self._broadcaster.connection_state_updated.emit(self.connection_state())
+            self.connection_state_updated.emit(self.connection_state())
         except RuntimeError:
             logger.error("Signal source was probably deleted.")
 
@@ -551,6 +700,10 @@ class NetworkManager(QtCore.QObject, metaclass=QObjectSingletonMeta):
         msg.parameter_value = value
         if self._in_ready_wait_mode:
             self._gui_update_ready_queue.append(msg)
+            if self._is_singleton:
+                # Let the visualizer's shadow fish observe the pending change
+                # so the preview tracks it live, without waiting for commit.
+                self._broadcaster.update_parameter_queued.emit(msg)
         else:
             if enque:
                 self._enqueue_message(msg.SerializeToString(), proto.MessageTypes_pb2.MSGT_UPDATE_PARAMETER)
@@ -582,3 +735,38 @@ class NetworkManager(QtCore.QObject, metaclass=QObjectSingletonMeta):
 def on_error(error: QLocalSocket.LocalSocketError) -> None:
     """Log QLocalSocket error codes with human-readable information."""
     logger.error("QLocalSocket error occurred: %s (%s)", error.name, error.value)
+
+
+# Signals that moved from Broadcaster to NetworkManager but are still referenced
+# by name on Broadcaster for backward compatibility (existing subscribers keep
+# connecting there). The singleton forwards them via _BroadcasterProxy; shadow
+# instances do not forward, keeping their traffic private.
+_FORWARDED_SIGNAL_NAMES: tuple[str, ...] = (
+    "dmx_from_fish",
+    "connection_state_updated",
+    "active_scene_switched",
+    "switched_gui_wait_mode",
+    "update_filter_parameter",
+    "fish_event_received",
+    "event_sender_update",
+)
+
+
+class _BroadcasterProxy(QtCore.QObject):
+    """Forward per-instance NetworkManager signals to the global Broadcaster.
+
+    Installed only on the singleton NetworkManager. For shadow instances this
+    proxy is deliberately absent so that preview-only fish traffic never
+    reaches the editor-wide event bus.
+    """
+
+    def __init__(self, source: NetworkManager, broadcaster: Broadcaster) -> None:
+        super().__init__(source)
+        self._connections: list[tuple[QtCore.SignalInstance, QtCore.SignalInstance]] = []
+        for name in _FORWARDED_SIGNAL_NAMES:
+            src_signal = getattr(source, name)
+            dst_signal = getattr(broadcaster, name)
+            # AutoConnection becomes Qt.QueuedConnection automatically when
+            # source and sink live on different threads, which is the
+            # pre-condition for the planned off-main-thread visualizer.
+            src_signal.connect(dst_signal, QtCore.Qt.ConnectionType.AutoConnection)

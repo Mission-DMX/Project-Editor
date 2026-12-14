@@ -27,6 +27,13 @@ class DimmerBrightnessMixinConfigWidget(NodeEditorFilterConfigWidget):
         self._output_warning_label.setVisible(False)
         self._output_warning_label.setStyleSheet("color: red;")
         layout.addWidget(self._output_warning_label)
+        self._output_locked_label = QLabel(
+            "Output configuration is managed by the surrounding v-filter.",
+            self._widget,
+        )
+        self._output_locked_label.setVisible(False)
+        self._output_locked_label.setStyleSheet("color: #666;")
+        layout.addWidget(self._output_locked_label)
 
         self._input_method_rb_group = QButtonGroup(self._widget)
         self._input_8bit = QRadioButton("8bit", self._widget)
@@ -52,6 +59,18 @@ class DimmerBrightnessMixinConfigWidget(NodeEditorFilterConfigWidget):
 
     def _update_warning_visibility(self) -> None:
         self._output_warning_label.setVisible(not self._cb_has_8bit.isChecked() and not self._cb_has_16bit.isChecked())
+
+    def set_output_config_editable(self, editable: bool) -> None:
+        """Hide the output checkboxes when a surrounding v-filter owns the output wiring.
+
+        The universe v-filter chooses ``has_8bit_output`` / ``has_16bit_output`` based on
+        the fixture's channel layout (fine-intensity presence drives the 16-bit split).
+        Letting the user edit them here would desync the mixin's resolved output port
+        from the universe filter's ``channel_links`` entry and crash serialization.
+        """
+        for w in (self._cb_has_16bit, self._cb_has_8bit, self._output_warning_label):
+            w.setVisible(editable)
+        self._output_locked_label.setVisible(not editable)
 
     @override
     def _get_configuration(self) -> dict[str, str]:
