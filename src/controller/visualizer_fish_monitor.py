@@ -1,11 +1,11 @@
-"""Supervise a headless preview fish for the visualizer while readymode is active.
+r"""Supervise a headless preview fish for the visualizer while readymode is active.
 
 The monitor spawns a dedicated fish subprocess in sandbox mode (no DMX output,
 no X-Touch, no ioboard), connects to it via its own :class:`NetworkManager`
 instance, replays the current show + scene + desk state, and forwards any
 ``update_parameter`` queued by the live fish's readymode so the preview
 reflects staged changes in real time. On stop the subprocess is terminated
-gracefully by writing ``stop\\n`` to its stdin -- bypassing fish's own
+gracefully by writing ``stop\n`` to its stdin -- bypassing fish's own
 teardown (ArtNet deregistration, socket unlink etc.) would leak kernel
 resources on repeated preview sessions.
 
@@ -78,6 +78,7 @@ class VisualizerFishMonitor(QtCore.QObject):
     state_changed = QtCore.Signal(str)
 
     def __init__(self, parent: QtCore.QObject | None = None) -> None:
+        """Initialize the monitor in the ``"idle"`` state without spawning the subprocess."""
         super().__init__(parent)
         self._state = "idle"
         self._process: subprocess.Popen[bytes] | None = None
